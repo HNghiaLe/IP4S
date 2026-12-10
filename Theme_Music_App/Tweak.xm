@@ -1,17 +1,32 @@
-// ClassicMusic6 - Refined Stock iOS 6.1.3 Music.app Enhancements (armv7 / iPhone 4S)
-// Target: iOS 6.0+ (320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod only | ARC | Zero Obj-C literals
-// Preserves 100% of stock iOS 6 form & colors while adding:
-//   1. Now Playing: Real-time synced Lyrics (LRC + smart weighted karaoke timing + tap-line-to-sync),
-//      moving the classic scrubber, Repeat, and Shuffle down into a clean harmonious metallic bottom deck.
-//   2. Song List ("Bài hát"): Async-cached 36x36pt album art thumbnails on the left of every song row.
-//   3. Playlists ("DS bài hát"): 42x42pt 2x2 mosaic album cover art, song count & total duration subtitle,
-//      and a classic beveled "+" icon for "Thêm DS bài hát...".
+// ClassicMusic6 v1.0.1 - Ultra-Light Stock-Faithful iOS 6.1.3 Music.app Enhancements
+// Target: iPhone 4S (armv7, iOS 6.1.3, 320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod | ARC
+// Zero Obj-C literals | Zero subscripting | Zero iOS 7+ APIs | Zero layout loops | Zero KVC exceptions
+//
+// Features (preserving 100% stock iOS 6 form & colors):
+//   1. Now Playing: Real-time synced Lyrics (LRC + smart weighted auto-sync + tap-line-to-sync),
+//      moving the classic chrome scrubber, Repeat, and Shuffle down into a clean 3-row metallic deck.
+//   2. Song List ("Bài hát"): Async 36x36pt album art thumbnails on the left of every song row.
+//   3. Playlists ("DS bài hát"): 42x42pt 2x2 mosaic album covers, song count & total duration subtitle,
+//      and classic beveled "+" icon for "Thêm DS bài hát...".
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import <math.h>
+
+// ============================================================================
+// Private iPodUI Selector Declarations (Compile-time safe, zero private linking)
+// ============================================================================
+@interface NSObject (CM6IPodUIPrivate)
+- (id)configuration;
+- (id)entity;
+- (id)mediaItem;
+- (id)playlist;
+- (id)representedObject;
+- (NSString *)title;
+- (NSString *)stringForLabelAtIndex:(NSUInteger)index;
+@end
 
 // ============================================================================
 // Localization & Time Helpers
@@ -77,6 +92,16 @@ static void CM6FluidAnimate(NSTimeInterval duration,
                      animations:animations
                      completion:completion];
     [CATransaction commit];
+}
+
+static void CM6EnsurePlaybackNotificationsStarted(void) {
+    static BOOL started = NO;
+    if (started) return;
+    started = YES;
+    @try {
+        [[MPMusicPlayerController iPodMusicPlayer] beginGeneratingPlaybackNotifications];
+    } @catch (NSException *e) {
+    }
 }
 
 // ============================================================================
@@ -271,7 +296,6 @@ static UIImage *CM6RepeatIconImage(MPMusicRepeatMode mode) {
         CGContextSetShadowWithColor(ctx, CGSizeZero, 4.0f, [UIColor colorWithRed:0.20f green:0.65f blue:1.0f alpha:0.75f].CGColor);
     }
 
-    // Top loop going right
     CGMutablePathRef top = CGPathCreateMutable();
     CGPathMoveToPoint(top, NULL, 3.0f, 8.8f);
     CGPathAddLineToPoint(top, NULL, 3.0f, 6.8f);
@@ -289,7 +313,6 @@ static UIImage *CM6RepeatIconImage(MPMusicRepeatMode mode) {
     CGContextStrokePath(ctx);
     CGPathRelease(ta);
 
-    // Bottom loop going left
     CGMutablePathRef bot = CGPathCreateMutable();
     CGPathMoveToPoint(bot, NULL, 19.0f, 9.2f);
     CGPathAddLineToPoint(bot, NULL, 19.0f, 11.2f);
@@ -325,6 +348,8 @@ static UIImage *CM6RepeatIconImage(MPMusicRepeatMode mode) {
 }
 
 static UIImage *CM6ClassicChromeKnobImage(CGFloat diameter) {
+    static UIImage *cachedKnob = nil;
+    if (cachedKnob) return cachedKnob;
     CGSize sz = CGSizeMake(diameter, diameter);
     UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
@@ -349,68 +374,71 @@ static UIImage *CM6ClassicChromeKnobImage(CGFloat diameter) {
     CGColorSpaceRelease(cs);
     CGContextRestoreGState(ctx);
 
-    // Subtle specular ring matching iOS 6 metallic slider ball
     CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:0.0f alpha:0.55f].CGColor);
     CGContextSetLineWidth(ctx, 0.8f);
     CGContextStrokeEllipseInRect(ctx, circle);
 
-    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    cachedKnob = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
-    return img;
+    return cachedKnob;
 }
 
 static UIImage *CM6SongPlaceholderImage(void) {
     static UIImage *img = nil;
-    if (img) return img;
-    CGSize sz = CGSizeMake(38.0f, 38.0f);
-    UIGraphicsBeginImageContextWithOptions(sz, YES, 0.0f);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGFloat comps[8] = { 0.90f, 0.91f, 0.93f, 1.0f, 0.78f, 0.80f, 0.84f, 1.0f };
-    CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
-    CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, 0.0f), CGPointMake(0.0f, sz.height), 0);
-    CGGradientRelease(grad);
-    CGColorSpaceRelease(cs);
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        CGSize sz = CGSizeMake(36.0f, 36.0f);
+        UIGraphicsBeginImageContextWithOptions(sz, YES, 0.0f);
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[8] = { 0.90f, 0.91f, 0.93f, 1.0f, 0.78f, 0.80f, 0.84f, 1.0f };
+        CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+        CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, 0.0f), CGPointMake(0.0f, sz.height), 0);
+        CGGradientRelease(grad);
+        CGColorSpaceRelease(cs);
 
-    [[UIColor colorWithWhite:0.48f alpha:0.85f] setFill];
-    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(9.5f, 23.0f, 7.0f, 5.2f)] fill];
-    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(20.5f, 21.0f, 7.0f, 5.2f)] fill];
-    [[UIBezierPath bezierPathWithRect:CGRectMake(15.0f, 11.0f, 1.6f, 14.0f)] fill];
-    [[UIBezierPath bezierPathWithRect:CGRectMake(26.0f, 9.0f, 1.6f, 14.0f)] fill];
-    CGMutablePathRef beam = CGPathCreateMutable();
-    CGPathMoveToPoint(beam, NULL, 15.0f, 11.0f);
-    CGPathAddLineToPoint(beam, NULL, 27.6f, 8.6f);
-    CGPathAddLineToPoint(beam, NULL, 27.6f, 11.8f);
-    CGPathAddLineToPoint(beam, NULL, 15.0f, 14.2f);
-    CGPathCloseSubpath(beam);
-    CGContextAddPath(ctx, beam);
-    CGContextFillPath(ctx);
-    CGPathRelease(beam);
+        [[UIColor colorWithWhite:0.48f alpha:0.85f] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(9.0f, 22.0f, 6.5f, 5.0f)] fill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(19.5f, 20.0f, 6.5f, 5.0f)] fill];
+        [[UIBezierPath bezierPathWithRect:CGRectMake(14.0f, 10.5f, 1.6f, 13.5f)] fill];
+        [[UIBezierPath bezierPathWithRect:CGRectMake(24.5f, 8.5f, 1.6f, 13.5f)] fill];
+        CGMutablePathRef beam = CGPathCreateMutable();
+        CGPathMoveToPoint(beam, NULL, 14.0f, 10.5f);
+        CGPathAddLineToPoint(beam, NULL, 26.1f, 8.2f);
+        CGPathAddLineToPoint(beam, NULL, 26.1f, 11.2f);
+        CGPathAddLineToPoint(beam, NULL, 14.0f, 13.5f);
+        CGPathCloseSubpath(beam);
+        CGContextAddPath(ctx, beam);
+        CGContextFillPath(ctx);
+        CGPathRelease(beam);
 
-    img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
+        img = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    });
     return img;
 }
 
 static UIImage *CM6AddPlaylistIconImage(void) {
     static UIImage *img = nil;
-    if (img) return img;
-    CGSize sz = CGSizeMake(42.0f, 42.0f);
-    UIGraphicsBeginImageContextWithOptions(sz, YES, 0.0f);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGFloat comps[8] = { 0.96f, 0.97f, 0.98f, 1.0f, 0.84f, 0.86f, 0.90f, 1.0f };
-    CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
-    CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, 0.0f), CGPointMake(0.0f, sz.height), 0);
-    CGGradientRelease(grad);
-    CGColorSpaceRelease(cs);
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        CGSize sz = CGSizeMake(40.0f, 40.0f);
+        UIGraphicsBeginImageContextWithOptions(sz, YES, 0.0f);
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[8] = { 0.96f, 0.97f, 0.98f, 1.0f, 0.84f, 0.86f, 0.90f, 1.0f };
+        CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+        CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, 0.0f), CGPointMake(0.0f, sz.height), 0);
+        CGGradientRelease(grad);
+        CGColorSpaceRelease(cs);
 
-    [[UIColor colorWithRed:0.20f green:0.46f blue:0.82f alpha:1.0f] setFill];
-    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(19.5f, 11.0f, 3.0f, 20.0f) cornerRadius:1.4f] fill];
-    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(11.0f, 19.5f, 20.0f, 3.0f) cornerRadius:1.4f] fill];
+        [[UIColor colorWithRed:0.20f green:0.46f blue:0.82f alpha:1.0f] setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(18.5f, 10.5f, 3.0f, 19.0f) cornerRadius:1.4f] fill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(10.5f, 18.5f, 19.0f, 3.0f) cornerRadius:1.4f] fill];
 
-    img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
+        img = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    });
     return img;
 }
 
@@ -440,7 +468,6 @@ static UIImage *CM6PlaylistMosaicImage(NSArray *images) {
             UIImage *im = [images objectAtIndex:pick];
             [im drawInRect:quads[i]];
         }
-        // Crisp 0.5pt hairline cross separating the 4 mosaic tiles
         [[UIColor colorWithWhite:1.0f alpha:0.35f] setFill];
         CGContextFillRect(ctx, CGRectMake(half - 0.25f, 0.0f, 0.5f, sz.height));
         CGContextFillRect(ctx, CGRectMake(0.0f, half - 0.25f, sz.width, 0.5f));
@@ -453,39 +480,55 @@ static UIImage *CM6PlaylistMosaicImage(NSArray *images) {
 
 static UIImage *CM6LargePlaceholderArtworkImage(void) {
     static UIImage *img = nil;
-    if (img) return img;
-    CGSize sz = CGSizeMake(160.0f, 160.0f);
-    UIGraphicsBeginImageContextWithOptions(sz, YES, 0.0f);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGFloat comps[8] = { 0.20f, 0.21f, 0.25f, 1.0f, 0.09f, 0.10f, 0.12f, 1.0f };
-    CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
-    CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, 0.0f), CGPointMake(0.0f, sz.height), 0);
-    CGGradientRelease(grad);
-    CGColorSpaceRelease(cs);
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        CGSize sz = CGSizeMake(160.0f, 160.0f);
+        UIGraphicsBeginImageContextWithOptions(sz, YES, 0.0f);
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[8] = { 0.20f, 0.21f, 0.25f, 1.0f, 0.09f, 0.10f, 0.12f, 1.0f };
+        CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+        CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, 0.0f), CGPointMake(0.0f, sz.height), 0);
+        CGGradientRelease(grad);
+        CGColorSpaceRelease(cs);
 
-    [[UIColor colorWithWhite:1.0f alpha:0.35f] setFill];
-    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(42.0f, 98.0f, 26.0f, 19.0f)] fill];
-    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(84.0f, 90.0f, 26.0f, 19.0f)] fill];
-    [[UIBezierPath bezierPathWithRect:CGRectMake(63.0f, 46.0f, 5.5f, 58.0f)] fill];
-    [[UIBezierPath bezierPathWithRect:CGRectMake(105.0f, 38.0f, 5.5f, 58.0f)] fill];
-    CGMutablePathRef beam = CGPathCreateMutable();
-    CGPathMoveToPoint(beam, NULL, 63.0f, 46.0f);
-    CGPathAddLineToPoint(beam, NULL, 110.5f, 37.0f);
-    CGPathAddLineToPoint(beam, NULL, 110.5f, 49.0f);
-    CGPathAddLineToPoint(beam, NULL, 63.0f, 58.0f);
-    CGPathCloseSubpath(beam);
-    CGContextAddPath(ctx, beam);
-    CGContextFillPath(ctx);
-    CGPathRelease(beam);
+        [[UIColor colorWithWhite:1.0f alpha:0.35f] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(42.0f, 98.0f, 26.0f, 19.0f)] fill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(84.0f, 90.0f, 26.0f, 19.0f)] fill];
+        [[UIBezierPath bezierPathWithRect:CGRectMake(63.0f, 46.0f, 5.5f, 58.0f)] fill];
+        [[UIBezierPath bezierPathWithRect:CGRectMake(105.0f, 38.0f, 5.5f, 58.0f)] fill];
+        CGMutablePathRef beam = CGPathCreateMutable();
+        CGPathMoveToPoint(beam, NULL, 63.0f, 46.0f);
+        CGPathAddLineToPoint(beam, NULL, 110.5f, 37.0f);
+        CGPathAddLineToPoint(beam, NULL, 110.5f, 49.0f);
+        CGPathAddLineToPoint(beam, NULL, 63.0f, 58.0f);
+        CGPathCloseSubpath(beam);
+        CGContextAddPath(ctx, beam);
+        CGContextFillPath(ctx);
+        CGPathRelease(beam);
 
-    img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
+        img = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    });
     return img;
 }
 
+static void CM6RefreshVisibleTableCellsInView(UIView *view) {
+    if (!view) return;
+    if ([view isKindOfClass:[UITableView class]]) {
+        UITableView *tv = (UITableView *)view;
+        for (UITableViewCell *cell in [tv visibleCells]) {
+            [cell setNeedsLayout];
+        }
+        return;
+    }
+    for (UIView *sub in view.subviews) {
+        CM6RefreshVisibleTableCellsInView(sub);
+    }
+}
+
 // ============================================================================
-// Async Media Library Cache (60fps Thumbnails for 860+ Songs & Playlists)
+// Ultra-Light Async Media Cache (Separate Song & Playlist Queues, Low RAM)
 // ============================================================================
 @interface CM6MediaCache : NSObject
 @property (nonatomic, strong) NSCache *songArtCache;
@@ -494,14 +537,16 @@ static UIImage *CM6LargePlaceholderArtworkImage(void) {
 @property (nonatomic, strong) NSMutableDictionary *songByTitleMap;
 @property (nonatomic, strong) NSMutableDictionary *playlistByNameMap;
 @property (nonatomic, assign) BOOL indexBuilt;
-@property (nonatomic, strong) dispatch_queue_t decodeQueue;
+@property (nonatomic, assign) BOOL indexBuilding;
+@property (nonatomic, strong) dispatch_queue_t songArtQueue;
+@property (nonatomic, strong) dispatch_queue_t playlistMetaQueue;
 + (CM6MediaCache *)sharedCache;
-- (void)ensureIndexBuilt;
-- (void)invalidateIndex;
+- (void)ensureIndexBuiltAsync;
 - (MPMediaItem *)songForTitle:(NSString *)title;
 - (MPMediaPlaylist *)playlistForName:(NSString *)name;
 - (UIImage *)cachedArtForSong:(MPMediaItem *)item;
 - (void)loadArtForSong:(MPMediaItem *)item completion:(void (^)(UIImage *img))completion;
+- (void)loadLargeArtForSong:(MPMediaItem *)item completion:(void (^)(UIImage *img))completion;
 - (void)loadPlaylistMeta:(MPMediaPlaylist *)playlist completion:(void (^)(UIImage *mosaic, NSString *subtitle))completion;
 @end
 
@@ -509,9 +554,10 @@ static UIImage *CM6LargePlaceholderArtworkImage(void) {
 
 + (CM6MediaCache *)sharedCache {
     static CM6MediaCache *shared = nil;
-    if (!shared) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
         shared = [[CM6MediaCache alloc] init];
-    }
+    });
     return shared;
 }
 
@@ -519,76 +565,94 @@ static UIImage *CM6LargePlaceholderArtworkImage(void) {
     self = [super init];
     if (self) {
         self.songArtCache = [[NSCache alloc] init];
-        self.songArtCache.countLimit = 140;
+        self.songArtCache.countLimit = 80;
         self.playlistMosaicCache = [[NSCache alloc] init];
-        self.playlistMosaicCache.countLimit = 60;
+        self.playlistMosaicCache.countLimit = 40;
         self.playlistSubtitleCache = [[NSCache alloc] init];
-        self.playlistSubtitleCache.countLimit = 80;
-        self.decodeQueue = dispatch_queue_create("com.solidglass.classicmusic6.artdecode", DISPATCH_QUEUE_SERIAL);
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(onLibraryChanged:)
-                                                     name:MPMediaLibraryDidChangeNotification
-                                                   object:nil];
+        self.playlistSubtitleCache.countLimit = 60;
+        self.songArtQueue = dispatch_queue_create("com.solidglass.classicmusic6.songart", DISPATCH_QUEUE_SERIAL);
+        self.playlistMetaQueue = dispatch_queue_create("com.solidglass.classicmusic6.plmeta", DISPATCH_QUEUE_SERIAL);
+
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(onLibraryChanged:) name:MPMediaLibraryDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(onMemoryWarning:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     }
     return self;
 }
 
 - (void)onLibraryChanged:(NSNotification *)note {
-    [self invalidateIndex];
-}
-
-- (void)invalidateIndex {
     self.indexBuilt = NO;
     [self.playlistMosaicCache removeAllObjects];
     [self.playlistSubtitleCache removeAllObjects];
 }
 
-- (void)ensureIndexBuilt {
-    if (self.indexBuilt) return;
-    self.indexBuilt = YES;
-    self.songByTitleMap = [NSMutableDictionary dictionary];
-    self.playlistByNameMap = [NSMutableDictionary dictionary];
+- (void)onMemoryWarning:(NSNotification *)note {
+    [self.songArtCache removeAllObjects];
+    [self.playlistMosaicCache removeAllObjects];
+}
 
-    @try {
-        MPMediaQuery *sq = [MPMediaQuery songsQuery];
-        NSArray *items = sq.items;
-        for (MPMediaItem *item in items) {
-            id tObj = [item valueForProperty:MPMediaItemPropertyTitle];
-            if ([tObj isKindOfClass:[NSString class]]) {
-                NSString *t = (NSString *)tObj;
-                if (t.length > 0 && ![self.songByTitleMap objectForKey:t]) {
-                    [self.songByTitleMap setObject:item forKey:t];
+- (void)ensureIndexBuiltAsync {
+    if (self.indexBuilt || self.indexBuilding) return;
+    self.indexBuilding = YES;
+    dispatch_async(self.playlistMetaQueue, ^{
+        @autoreleasepool {
+            NSMutableDictionary *sMap = [NSMutableDictionary dictionary];
+            NSMutableDictionary *pMap = [NSMutableDictionary dictionary];
+            @try {
+                MPMediaQuery *sq = [MPMediaQuery songsQuery];
+                NSArray *items = sq.items;
+                for (MPMediaItem *item in items) {
+                    id tObj = [item valueForProperty:MPMediaItemPropertyTitle];
+                    if ([tObj isKindOfClass:[NSString class]]) {
+                        NSString *t = (NSString *)tObj;
+                        if (t.length > 0 && ![sMap objectForKey:t]) {
+                            [sMap setObject:item forKey:t];
+                        }
+                    }
                 }
+            } @catch (NSException *e) {
             }
-        }
-    } @catch (NSException *e) {
-    }
-
-    @try {
-        MPMediaQuery *pq = [MPMediaQuery playlistsQuery];
-        NSArray *pls = pq.collections;
-        for (MPMediaPlaylist *pl in pls) {
-            id nObj = [pl valueForProperty:MPMediaPlaylistPropertyName];
-            if ([nObj isKindOfClass:[NSString class]]) {
-                NSString *n = (NSString *)nObj;
-                if (n.length > 0 && ![self.playlistByNameMap objectForKey:n]) {
-                    [self.playlistByNameMap setObject:pl forKey:n];
+            @try {
+                MPMediaQuery *pq = [MPMediaQuery playlistsQuery];
+                NSArray *pls = pq.collections;
+                for (MPMediaPlaylist *pl in pls) {
+                    id nObj = [pl valueForProperty:MPMediaPlaylistPropertyName];
+                    if ([nObj isKindOfClass:[NSString class]]) {
+                        NSString *n = (NSString *)nObj;
+                        if (n.length > 0 && ![pMap objectForKey:n]) {
+                            [pMap setObject:pl forKey:n];
+                        }
+                    }
                 }
+            } @catch (NSException *e) {
             }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.songByTitleMap = sMap;
+                self.playlistByNameMap = pMap;
+                self.indexBuilt = YES;
+                self.indexBuilding = NO;
+                UIWindow *kw = [[UIApplication sharedApplication] keyWindow];
+                if (kw) CM6RefreshVisibleTableCellsInView(kw);
+            });
         }
-    } @catch (NSException *e) {
-    }
+    });
 }
 
 - (MPMediaItem *)songForTitle:(NSString *)title {
     if (title.length == 0) return nil;
-    [self ensureIndexBuilt];
+    if (!self.indexBuilt) {
+        [self ensureIndexBuiltAsync];
+        return nil;
+    }
     return [self.songByTitleMap objectForKey:title];
 }
 
 - (MPMediaPlaylist *)playlistForName:(NSString *)name {
     if (name.length == 0) return nil;
-    [self ensureIndexBuilt];
+    if (!self.indexBuilt) {
+        [self ensureIndexBuiltAsync];
+        return nil;
+    }
     return [self.playlistByNameMap objectForKey:name];
 }
 
@@ -620,32 +684,56 @@ static UIImage *CM6LargePlaceholderArtworkImage(void) {
     }
     id cached = [self.songArtCache objectForKey:key];
     if (cached) {
-        if ([cached isKindOfClass:[UIImage class]]) {
-            completion((UIImage *)cached);
-        } else {
-            completion(CM6SongPlaceholderImage());
-        }
+        completion([cached isKindOfClass:[UIImage class]] ? (UIImage *)cached : CM6SongPlaceholderImage());
         return;
     }
 
-    dispatch_async(self.decodeQueue, ^{
-        UIImage *decoded = nil;
-        @try {
-            MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
-            if (art) {
-                decoded = [art imageWithSize:CGSizeMake(40.0f, 40.0f)];
+    dispatch_async(self.songArtQueue, ^{
+        @autoreleasepool {
+            id existing = [self.songArtCache objectForKey:key];
+            if (existing) {
+                UIImage *hitImg = [existing isKindOfClass:[UIImage class]] ? (UIImage *)existing : CM6SongPlaceholderImage();
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(hitImg);
+                });
+                return;
             }
-        } @catch (NSException *e) {
+            UIImage *decoded = nil;
+            @try {
+                MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
+                if (art) {
+                    decoded = [art imageWithSize:CGSizeMake(36.0f, 36.0f)];
+                }
+            } @catch (NSException *e) {
+            }
+            if (decoded) {
+                [self.songArtCache setObject:decoded forKey:key];
+            } else {
+                [self.songArtCache setObject:[NSNull null] forKey:key];
+            }
+            UIImage *finalImg = decoded ? decoded : CM6SongPlaceholderImage();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(finalImg);
+            });
         }
-        if (decoded) {
-            [self.songArtCache setObject:decoded forKey:key];
-        } else {
-            [self.songArtCache setObject:[NSNull null] forKey:key];
+    });
+}
+
+- (void)loadLargeArtForSong:(MPMediaItem *)item completion:(void (^)(UIImage *img))completion {
+    if (!item || !completion) return;
+    dispatch_async(self.songArtQueue, ^{
+        @autoreleasepool {
+            UIImage *artImg = nil;
+            @try {
+                MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
+                if (art) artImg = [art imageWithSize:CGSizeMake(320.0f, 320.0f)];
+            } @catch (NSException *e) {
+            }
+            UIImage *finalImg = artImg ? artImg : CM6LargePlaceholderArtworkImage();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(finalImg);
+            });
         }
-        UIImage *finalImg = decoded ? decoded : CM6SongPlaceholderImage();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(finalImg);
-        });
     });
 }
 
@@ -661,50 +749,61 @@ static UIImage *CM6LargePlaceholderArtworkImage(void) {
         return;
     }
 
-    dispatch_async(self.decodeQueue, ^{
-        NSArray *items = nil;
-        @try {
-            items = playlist.items;
-        } @catch (NSException *e) {
-        }
-        NSUInteger cnt = items ? items.count : 0;
-        double totalDur = 0.0;
-        NSMutableArray *pickedArt = [NSMutableArray arrayWithCapacity:4];
-        NSMutableSet *seenAlbums = [NSMutableSet set];
-
-        for (MPMediaItem *it in items) {
-            id dObj = [it valueForProperty:MPMediaItemPropertyPlaybackDuration];
-            if ([dObj isKindOfClass:[NSNumber class]]) {
-                double d = [(NSNumber *)dObj doubleValue];
-                if (isfinite(d) && d > 0.0) totalDur += d;
+    dispatch_async(self.playlistMetaQueue, ^{
+        @autoreleasepool {
+            UIImage *hitImg = [self.playlistMosaicCache objectForKey:key];
+            NSString *hitSub = [self.playlistSubtitleCache objectForKey:key];
+            if (hitImg && hitSub) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(hitImg, hitSub);
+                });
+                return;
             }
-            if (pickedArt.count < 4) {
-                id albID = [it valueForProperty:MPMediaItemPropertyAlbumPersistentID];
-                BOOL alreadySeen = (albID != nil && [seenAlbums containsObject:albID]);
-                if (!alreadySeen) {
-                    @try {
-                        MPMediaItemArtwork *art = [it valueForProperty:MPMediaItemPropertyArtwork];
-                        if (art) {
-                            UIImage *im = [art imageWithSize:CGSizeMake(44.0f, 44.0f)];
-                            if (im) {
-                                [pickedArt addObject:im];
-                                if (albID) [seenAlbums addObject:albID];
+
+            NSArray *items = nil;
+            @try {
+                items = playlist.items;
+            } @catch (NSException *e) {
+            }
+            NSUInteger cnt = items ? items.count : 0;
+            double totalDur = 0.0;
+            NSMutableArray *pickedArt = [NSMutableArray arrayWithCapacity:4];
+            NSMutableSet *seenAlbums = [NSMutableSet set];
+
+            for (MPMediaItem *it in items) {
+                id dObj = [it valueForProperty:MPMediaItemPropertyPlaybackDuration];
+                if ([dObj isKindOfClass:[NSNumber class]]) {
+                    double d = [(NSNumber *)dObj doubleValue];
+                    if (isfinite(d) && d > 0.0) totalDur += d;
+                }
+                if (pickedArt.count < 4) {
+                    id albID = [it valueForProperty:MPMediaItemPropertyAlbumPersistentID];
+                    BOOL alreadySeen = (albID != nil && [seenAlbums containsObject:albID]);
+                    if (!alreadySeen) {
+                        @try {
+                            MPMediaItemArtwork *art = [it valueForProperty:MPMediaItemPropertyArtwork];
+                            if (art) {
+                                UIImage *im = [art imageWithSize:CGSizeMake(42.0f, 42.0f)];
+                                if (im) {
+                                    [pickedArt addObject:im];
+                                    if (albID) [seenAlbums addObject:albID];
+                                }
                             }
+                        } @catch (NSException *e) {
                         }
-                    } @catch (NSException *e) {
                     }
                 }
             }
+
+            NSString *sub = CM6FormatPlaylistSubtitle(cnt, totalDur);
+            UIImage *mosaic = CM6PlaylistMosaicImage(pickedArt);
+            if (mosaic) [self.playlistMosaicCache setObject:mosaic forKey:key];
+            if (sub) [self.playlistSubtitleCache setObject:sub forKey:key];
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(mosaic, sub);
+            });
         }
-
-        NSString *sub = CM6FormatPlaylistSubtitle(cnt, totalDur);
-        UIImage *mosaic = CM6PlaylistMosaicImage(pickedArt);
-        if (mosaic) [self.playlistMosaicCache setObject:mosaic forKey:key];
-        if (sub) [self.playlistSubtitleCache setObject:sub forKey:key];
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(mosaic, sub);
-        });
     });
 }
 
@@ -748,9 +847,10 @@ static UIImage *CM6LargePlaceholderArtworkImage(void) {
         self.knobView = [[UIImageView alloc] initWithImage:CM6ClassicChromeKnobImage(18.0f)];
         self.knobView.userInteractionEnabled = NO;
         self.knobView.layer.shadowColor = [UIColor blackColor].CGColor;
-        self.knobView.layer.shadowOpacity = 0.65f;
+        self.knobView.layer.shadowOpacity = 0.60f;
         self.knobView.layer.shadowRadius = 2.0f;
         self.knobView.layer.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        self.knobView.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0.0f, 0.0f, 18.0f, 18.0f)].CGPath;
         [self addSubview:self.knobView];
     }
     return self;
@@ -851,17 +951,13 @@ static UIImage *CM6LargePlaceholderArtworkImage(void) {
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic, assign) double timeSeconds;
 @property (nonatomic, assign) double weight;
+@property (nonatomic, assign) CGFloat cachedHeight;
 @end
 
 @implementation CM6LyricLine
 @end
 
 static NSString *const kCM6LyricSyncPrefsPath = @"/var/mobile/Library/Preferences/com.solidglass.classicmusic6.lyricsync.plist";
-
-static NSMutableDictionary *CM6LoadSyncOffsetsDict(void) {
-    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kCM6LyricSyncPrefsPath];
-    return d ? [d mutableCopy] : [NSMutableDictionary dictionary];
-}
 
 static double CM6SavedSyncOffsetForTrackKey(NSString *trackKey) {
     if (trackKey.length == 0) return 0.0;
@@ -876,7 +972,8 @@ static double CM6SavedSyncOffsetForTrackKey(NSString *trackKey) {
 
 static void CM6SaveSyncOffsetForTrackKey(NSString *trackKey, double offset) {
     if (trackKey.length == 0 || !isfinite(offset)) return;
-    NSMutableDictionary *d = CM6LoadSyncOffsetsDict();
+    NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:kCM6LyricSyncPrefsPath];
+    NSMutableDictionary *d = cur ? [cur mutableCopy] : [NSMutableDictionary dictionary];
     [d setObject:[NSNumber numberWithDouble:offset] forKey:trackKey];
     [d writeToFile:kCM6LyricSyncPrefsPath atomically:YES];
 }
@@ -912,7 +1009,7 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     normalized = [normalized stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     NSArray *rawLines = [normalized componentsSeparatedByString:@"\n"];
 
-    // 1. Try parsing LRC timestamps: [mm:ss.xx] or [mm:ss]
+    // 1. Exact LRC timestamps: [mm:ss.xx] or [mm:ss]
     NSMutableArray *lrcEntries = [NSMutableArray array];
     NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
     for (NSString *line in rawLines) {
@@ -965,7 +1062,7 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         return lrcEntries;
     }
 
-    // 2. Plain unsynced lyrics -> Smart weighted karaoke timing (intro + word/syllable weights + stanza pauses)
+    // 2. Plain lyrics -> Smart weighted karaoke timing (intro + word/char weights + stanza breaks)
     NSMutableArray *plainEntries = [NSMutableArray array];
     NSMutableArray *gapsBefore = [NSMutableArray array];
     double pendingGap = 0.0;
@@ -979,7 +1076,6 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
             }
             continue;
         }
-        // Skip metadata bracket lines like [Verse 1] if standalone? Keep them slightly lighter weight
         NSArray *words = [s componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         NSUInteger wordCount = 0;
         for (NSString *w in words) {
@@ -1022,7 +1118,6 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
 // ============================================================================
 @protocol CM6LyricsViewDelegate <NSObject>
 - (void)lyricsViewDidRequestSeekToTime:(double)seconds;
-- (void)lyricsViewDidToggleVisibility;
 @end
 
 @interface CM6LyricsView : UIView <UITableViewDataSource, UITableViewDelegate>
@@ -1032,6 +1127,9 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
 @property (nonatomic, strong) UIButton *nudgeEarlierBtn;
 @property (nonatomic, strong) UIButton *nudgeLaterBtn;
 @property (nonatomic, strong) UILabel *toastLabel;
+@property (nonatomic, strong) UIFont *activeLineFont;
+@property (nonatomic, strong) UIFont *inactiveLineFont;
+@property (nonatomic, assign) CGFloat cachedHeightWidth;
 @property (nonatomic, strong) NSArray *lines;
 @property (nonatomic, copy) NSString *trackKey;
 @property (nonatomic, assign) BOOL isExactLRC;
@@ -1051,6 +1149,10 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         self.activeIndex = -1;
+        self.activeLineFont = [UIFont fontWithName:@"HelveticaNeue-Bold" size:16.0f];
+        if (!self.activeLineFont) self.activeLineFont = [UIFont boldSystemFontOfSize:16.0f];
+        self.inactiveLineFont = [UIFont fontWithName:@"HelveticaNeue-Medium" size:14.0f];
+        if (!self.inactiveLineFont) self.inactiveLineFont = [UIFont systemFontOfSize:14.0f];
 
         self.dimBackdrop = [[UIView alloc] initWithFrame:self.bounds];
         self.dimBackdrop.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.54f];
@@ -1067,7 +1169,6 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         self.tableView.delegate = self;
         [self addSubview:self.tableView];
 
-        // Subtle sync nudge pills (bottom-right of lyrics area)
         self.nudgeEarlierBtn = [self makeNudgeButton:@"-0.5s" action:@selector(onNudgeEarlier)];
         [self addSubview:self.nudgeEarlierBtn];
 
@@ -1110,7 +1211,9 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     self.dimBackdrop.frame = self.bounds;
     self.tableView.frame = self.bounds;
     CGFloat padV = floorf((float)(h * 0.36f));
-    self.tableView.contentInset = UIEdgeInsetsMake(padV, 0.0f, padV, 0.0f);
+    if (fabsf((float)(self.tableView.contentInset.top - padV)) > 1.0f) {
+        self.tableView.contentInset = UIEdgeInsetsMake(padV, 0.0f, padV, 0.0f);
+    }
 
     self.nudgeLaterBtn.frame = CGRectMake(w - 8.0f - 40.0f, h - 26.0f, 40.0f, 20.0f);
     self.nudgeEarlierBtn.frame = CGRectMake(w - 8.0f - 40.0f - 4.0f - 40.0f, h - 26.0f, 40.0f, 20.0f);
@@ -1152,8 +1255,8 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     self.trackKey = trackKey;
     self.activeIndex = -1;
     self.userScrollHoldUntil = 0.0;
+    self.cachedHeightWidth = 0.0f;
 
-    // Prefer external .lrc file if present, otherwise use embedded MPMediaItemPropertyLyrics
     NSString *source = CM6TryLoadExternalLRC(title, artist);
     if (source.length == 0) source = rawLyrics;
 
@@ -1186,9 +1289,14 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     }
 
     if (found != self.activeIndex) {
-        NSInteger prev = self.activeIndex;
         self.activeIndex = found;
-        [self refreshVisibleCellStylingForPrev:prev current:found];
+        NSArray *visible = [self.tableView indexPathsForVisibleRows];
+        [UIView animateWithDuration:0.22 animations:^{
+            for (NSIndexPath *ip in visible) {
+                UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+                [self applyStyleToCell:cell isActive:(ip.row == found)];
+            }
+        }];
         if (CFAbsoluteTimeGetCurrent() >= self.userScrollHoldUntil) {
             NSIndexPath *ip = [NSIndexPath indexPathForRow:found inSection:0];
             @try {
@@ -1206,26 +1314,14 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     UILabel *lbl = (UILabel *)[cell.contentView viewWithTag:701];
     if (!lbl) return;
     if (isActive) {
-        lbl.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:16.0f];
-        if (!lbl.font) lbl.font = [UIFont boldSystemFontOfSize:16.0f];
+        lbl.font = self.activeLineFont;
         lbl.textColor = [UIColor whiteColor];
         lbl.alpha = 1.0f;
     } else {
-        lbl.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:14.0f];
-        if (!lbl.font) lbl.font = [UIFont systemFontOfSize:14.0f];
+        lbl.font = self.inactiveLineFont;
         lbl.textColor = [UIColor colorWithWhite:1.0f alpha:0.88f];
         lbl.alpha = 0.42f;
     }
-}
-
-- (void)refreshVisibleCellStylingForPrev:(NSInteger)prev current:(NSInteger)cur {
-    NSArray *visible = [self.tableView indexPathsForVisibleRows];
-    [UIView animateWithDuration:0.22 animations:^{
-        for (NSIndexPath *ip in visible) {
-            UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
-            [self applyStyleToCell:cell isActive:(ip.row == cur)];
-        }
-    }];
 }
 
 #pragma mark - UITableViewDataSource / Delegate
@@ -1236,12 +1332,18 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (!self.lines || indexPath.row >= (NSInteger)self.lines.count) return 30.0f;
-    CM6LyricLine *ln = [self.lines objectAtIndex:(NSUInteger)indexPath.row];
-    UIFont *f = [UIFont fontWithName:@"HelveticaNeue-Bold" size:16.0f];
-    if (!f) f = [UIFont boldSystemFontOfSize:16.0f];
     CGFloat maxW = MAX(180.0f, tableView.bounds.size.width - 36.0f);
-    CGSize sz = [ln.text sizeWithFont:f constrainedToSize:CGSizeMake(maxW, 120.0f) lineBreakMode:NSLineBreakByWordWrapping];
-    return MAX(28.0f, ceilf((float)sz.height) + 12.0f);
+    if (fabsf((float)(self.cachedHeightWidth - maxW)) > 1.0f) {
+        self.cachedHeightWidth = maxW;
+        for (CM6LyricLine *item in self.lines) {
+            item.cachedHeight = 0.0f;
+        }
+    }
+    CM6LyricLine *ln = [self.lines objectAtIndex:(NSUInteger)indexPath.row];
+    if (ln.cachedHeight > 1.0f) return ln.cachedHeight;
+    CGSize sz = [ln.text sizeWithFont:self.activeLineFont constrainedToSize:CGSizeMake(maxW, 120.0f) lineBreakMode:NSLineBreakByWordWrapping];
+    ln.cachedHeight = MAX(28.0f, ceilf((float)sz.height) + 12.0f);
+    return ln.cachedHeight;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1281,12 +1383,10 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     self.userScrollHoldUntil = 0.0;
 
     if (self.isExactLRC) {
-        // Exact LRC: tap any lyric line to jump straight to that moment in the song!
         if (self.delegate) {
             [self.delegate lyricsViewDidRequestSeekToTime:MAX(0.0, ln.timeSeconds - self.userSyncOffset)];
         }
     } else {
-        // Plain lyrics: tap the currently sung line to anchor/sync lyrics dead-on to the audio!
         double newOffset = ln.timeSeconds - self.lastPlaybackElapsed;
         self.userSyncOffset = newOffset;
         CM6SaveSyncOffsetForTrackKey(self.trackKey, newOffset);
@@ -1306,7 +1406,7 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
 @end
 
 // ============================================================================
-// Refined Stock iOS 6 Now Playing Overlay (Bottom Scrubber + Realtime Lyrics)
+// Refined Stock iOS 6 Now Playing Overlay (Zero Layout Loops, Low CPU)
 // ============================================================================
 @interface CM6NowPlayingOverlayView : UIView <CM6LyricsViewDelegate>
 @property (nonatomic, strong) UIImageView *artworkView;
@@ -1335,6 +1435,11 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
 @property (nonatomic, assign) CFAbsoluteTime lastAnchorMonoTime;
 @property (nonatomic, assign) double lastReportedElapsed;
 @property (nonatomic, assign) BOOL lastKnownPlaying;
+@property (nonatomic, assign) NSInteger lastDisplayedElapsedSec;
+@property (nonatomic, assign) NSInteger lastDisplayedRemainingSec;
+@property (nonatomic, assign) NSInteger lastAppliedPlayState;
+@property (nonatomic, assign) NSInteger lastAppliedShuffleState;
+@property (nonatomic, assign) NSInteger lastAppliedRepeatState;
 @property (nonatomic, assign) CFAbsoluteTime seekLockUntil;
 @property (nonatomic, assign) double seekLockTarget;
 @property (nonatomic, assign) CFAbsoluteTime seekLockStartTime;
@@ -1350,8 +1455,8 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     if (self) {
         self.backgroundColor = [UIColor blackColor];
         self.clipsToBounds = YES;
+        self.autoresizingMask = (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight);
 
-        // 1. Clean full-stage Album Art (stock iOS 6 style)
         self.artworkView = [[UIImageView alloc] initWithFrame:CGRectZero];
         self.artworkView.contentMode = UIViewContentModeScaleAspectFill;
         self.artworkView.clipsToBounds = YES;
@@ -1362,14 +1467,12 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         UITapGestureRecognizer *artTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onArtworkTapped)];
         [self.artworkView addGestureRecognizer:artTap];
 
-        // 2. Real-time synced Lyrics overlay over artwork
         self.lyricsView = [[CM6LyricsView alloc] initWithFrame:CGRectZero];
         self.lyricsView.delegate = self;
         self.lyricsView.alpha = 0.0f;
         self.lyricsView.hidden = YES;
         [self addSubview:self.lyricsView];
 
-        // Small discreet Lyrics toggle pill at bottom-left of artwork stage
         self.lyricsTogglePill = [UIButton buttonWithType:UIButtonTypeCustom];
         self.lyricsTogglePill.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.46f];
         self.lyricsTogglePill.layer.cornerRadius = 10.0f;
@@ -1383,7 +1486,6 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         self.lyricsTogglePill.hidden = YES;
         [self addSubview:self.lyricsTogglePill];
 
-        // 3. Harmonious Classic iOS 6 Dark Metallic Bottom Control Deck
         self.bottomDeck = [[UIView alloc] initWithFrame:CGRectZero];
         self.bottomDeck.backgroundColor = [UIColor colorWithRed:0.08f green:0.09f blue:0.10f alpha:1.0f];
         self.bottomDeck.clipsToBounds = YES;
@@ -1450,19 +1552,23 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         self.shuffleButton = [self makeButtonWithImage:CM6ShuffleIconImage(NO) action:@selector(onShuffleTapped:)];
         [self.bottomDeck addSubview:self.shuffleButton];
 
-        // Native iOS 6 metallic chrome-ball volume slider
         self.volumeView = [[MPVolumeView alloc] initWithFrame:CGRectZero];
         self.volumeView.showsVolumeSlider = YES;
         self.volumeView.showsRouteButton = YES;
         [self.bottomDeck addSubview:self.volumeView];
 
+        self.lastDisplayedElapsedSec = -1;
+        self.lastDisplayedRemainingSec = -1;
+        self.lastAppliedPlayState = -1;
+        self.lastAppliedShuffleState = -1;
+        self.lastAppliedRepeatState = -1;
+
+        CM6EnsurePlaybackNotificationsStarted();
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         [nc addObserver:self selector:@selector(onPlayerNotification:) name:MPMusicPlayerControllerNowPlayingItemDidChangeNotification object:nil];
         [nc addObserver:self selector:@selector(onPlayerNotification:) name:MPMusicPlayerControllerPlaybackStateDidChangeNotification object:nil];
-        @try {
-            [[MPMusicPlayerController iPodMusicPlayer] beginGeneratingPlaybackNotifications];
-        } @catch (NSException *e) {
-        }
+        [nc addObserver:self selector:@selector(onAppDidEnterBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [nc addObserver:self selector:@selector(onAppWillEnterForeground:) name:UIApplicationWillEnterForegroundNotification object:nil];
     }
     return self;
 }
@@ -1499,13 +1605,11 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     self.deckGradient.frame = self.bottomDeck.bounds;
     self.deckTopHighlight.frame = CGRectMake(0.0f, 0.0f, w, 0.5f);
 
-    // Row 1: Scrubber (0:03 ---O--- -2:38)
     CGFloat scrubY = 7.0f;
     self.elapsedLabel.frame = CGRectMake(12.0f, scrubY + 6.0f, 36.0f, 14.0f);
     self.remainingLabel.frame = CGRectMake(w - 12.0f - 40.0f, scrubY + 6.0f, 40.0f, 14.0f);
     self.scrubber.frame = CGRectMake(50.0f, scrubY, MAX(80.0f, w - 104.0f), 26.0f);
 
-    // Row 2: Harmonious 5-button Transport Bar (Repeat | Prev | Play/Pause | Next | Shuffle)
     CGFloat ctrlY = 39.0f;
     CGFloat ctrlH = 44.0f;
     CGFloat midX = w * 0.5f;
@@ -1515,14 +1619,13 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     self.nextButton.frame      = CGRectMake(midX + 56.0f - 24.0f, ctrlY, 48.0f, ctrlH);
     self.shuffleButton.frame   = CGRectMake(w - 10.0f - 38.0f,    ctrlY, 38.0f, ctrlH);
 
-    // Row 3: Classic iOS 6 Metallic Ball Volume Bar
     self.volumeView.frame = CGRectMake(20.0f, 94.0f, w - 40.0f, 30.0f);
 }
 
 - (void)startTracking {
     [self refreshNowPlaying];
     if (!self.progressTimer) {
-        self.progressTimer = [NSTimer timerWithTimeInterval:0.15
+        self.progressTimer = [NSTimer timerWithTimeInterval:0.20
                                                      target:self
                                                    selector:@selector(onTick)
                                                    userInfo:nil
@@ -1536,8 +1639,22 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     self.progressTimer = nil;
 }
 
+- (void)onAppDidEnterBackground:(NSNotification *)note {
+    [self stopTracking];
+}
+
+- (void)onAppWillEnterForeground:(NSNotification *)note {
+    if (!self.hidden && self.window) {
+        self.hasTimeAnchor = NO;
+        self.seekLockUntil = 0.0;
+        [self startTracking];
+    }
+}
+
 - (void)onPlayerNotification:(NSNotification *)note {
-    [self refreshNowPlaying];
+    if (!self.hidden && self.window) {
+        [self refreshNowPlaying];
+    }
 }
 
 - (void)onTick {
@@ -1580,33 +1697,37 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     BOOL isPlaying = (ipod.playbackState == MPMusicPlaybackStatePlaying);
 
-    NSString *title = nil;
-    NSString *artist = nil;
-    double duration = 0.0;
-    id tObj = [item valueForProperty:MPMediaItemPropertyTitle];
-    if ([tObj isKindOfClass:[NSString class]]) title = (NSString *)tObj;
-    id aObj = [item valueForProperty:MPMediaItemPropertyArtist];
-    if ([aObj isKindOfClass:[NSString class]]) artist = (NSString *)aObj;
-    id dObj = [item valueForProperty:MPMediaItemPropertyPlaybackDuration];
-    if ([dObj isKindOfClass:[NSNumber class]]) duration = [(NSNumber *)dObj doubleValue];
-    if (!isfinite(duration) || duration < 0.0) duration = 0.0;
-    self.trackDuration = duration;
-
     id pidObj = [item valueForProperty:MPMediaItemPropertyPersistentID];
-    NSString *trackKey = pidObj ? [NSString stringWithFormat:@"%@", pidObj] : [NSString stringWithFormat:@"%@|%@", title ? title : @"", artist ? artist : @""];
+    NSString *trackKey = pidObj ? [NSString stringWithFormat:@"%@", pidObj] : [NSString stringWithFormat:@"%p", item];
 
     if (![trackKey isEqualToString:self.lastTrackKey]) {
         self.lastTrackKey = trackKey;
         self.hasTimeAnchor = NO;
         self.seekLockUntil = 0.0;
+        self.lastDisplayedElapsedSec = -1;
+        self.lastDisplayedRemainingSec = -1;
 
-        UIImage *artImg = nil;
-        @try {
-            MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
-            if (art) artImg = [art imageWithSize:CGSizeMake(320.0f, 320.0f)];
-        } @catch (NSException *e) {
-        }
-        self.artworkView.image = artImg ? artImg : CM6LargePlaceholderArtworkImage();
+        NSString *title = nil;
+        NSString *artist = nil;
+        double duration = 0.0;
+        id tObj = [item valueForProperty:MPMediaItemPropertyTitle];
+        if ([tObj isKindOfClass:[NSString class]]) title = (NSString *)tObj;
+        id aObj = [item valueForProperty:MPMediaItemPropertyArtist];
+        if ([aObj isKindOfClass:[NSString class]]) artist = (NSString *)aObj;
+        id dObj = [item valueForProperty:MPMediaItemPropertyPlaybackDuration];
+        if ([dObj isKindOfClass:[NSNumber class]]) duration = [(NSNumber *)dObj doubleValue];
+        if (!isfinite(duration) || duration < 0.0) duration = 0.0;
+        self.trackDuration = duration;
+
+        // Decode large album artwork asynchronously so track switching is 0ms on main thread
+        __weak CM6NowPlayingOverlayView *weakSelf = self;
+        NSString *expectedKey = [trackKey copy];
+        [[CM6MediaCache sharedCache] loadLargeArtForSong:item completion:^(UIImage *img) {
+            CM6NowPlayingOverlayView *ss = weakSelf;
+            if (ss && [expectedKey isEqualToString:ss.lastTrackKey] && img) {
+                ss.artworkView.image = img;
+            }
+        }];
 
         NSString *lyricsText = nil;
         @try {
@@ -1621,7 +1742,8 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         [self setLyricsVisible:(hasLyr && !self.userExplicitlyHidLyrics) animated:NO];
     }
 
-    // Play <-> Pause transition anchor handling
+    double duration = self.trackDuration;
+
     if (self.hasTimeAnchor) {
         if (self.lastKnownPlaying && !isPlaying) {
             self.lastAnchorElapsed = self.lastAnchorElapsed + MAX(0.0, now - self.lastAnchorMonoTime);
@@ -1672,18 +1794,36 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     if (!self.scrubber.isDragging) {
         float frac = (duration > 0.5) ? (float)(elapsed / duration) : 0.0f;
         [self.scrubber setValue:frac animated:NO];
-        self.elapsedLabel.text = CM6FormatTime(elapsed, NO);
-        self.remainingLabel.text = CM6FormatTime(MAX(0.0, duration - elapsed), YES);
+        NSInteger eSec = (NSInteger)floor(elapsed + 0.5);
+        NSInteger rSec = (NSInteger)floor(MAX(0.0, duration - elapsed) + 0.5);
+        if (eSec != self.lastDisplayedElapsedSec) {
+            self.lastDisplayedElapsedSec = eSec;
+            self.elapsedLabel.text = CM6FormatTime((double)eSec, NO);
+        }
+        if (rSec != self.lastDisplayedRemainingSec) {
+            self.lastDisplayedRemainingSec = rSec;
+            self.remainingLabel.text = CM6FormatTime((double)rSec, YES);
+        }
     }
 
-    [self.playPauseButton setImage:(isPlaying ? CM6PauseIconImage() : CM6PlayIconImage()) forState:UIControlStateNormal];
+    NSInteger playState = isPlaying ? 1 : 0;
+    if (playState != self.lastAppliedPlayState) {
+        self.lastAppliedPlayState = playState;
+        [self.playPauseButton setImage:(isPlaying ? CM6PauseIconImage() : CM6PlayIconImage()) forState:UIControlStateNormal];
+    }
 
     MPMusicShuffleMode sm = ipod.shuffleMode;
-    BOOL shufOn = (sm == MPMusicShuffleModeSongs || sm == MPMusicShuffleModeAlbums);
-    [self.shuffleButton setImage:CM6ShuffleIconImage(shufOn) forState:UIControlStateNormal];
+    NSInteger shufState = (sm == MPMusicShuffleModeSongs || sm == MPMusicShuffleModeAlbums) ? 1 : 0;
+    if (shufState != self.lastAppliedShuffleState) {
+        self.lastAppliedShuffleState = shufState;
+        [self.shuffleButton setImage:CM6ShuffleIconImage(shufState == 1) forState:UIControlStateNormal];
+    }
 
     MPMusicRepeatMode rm = ipod.repeatMode;
-    [self.repeatButton setImage:CM6RepeatIconImage(rm) forState:UIControlStateNormal];
+    if ((NSInteger)rm != self.lastAppliedRepeatState) {
+        self.lastAppliedRepeatState = (NSInteger)rm;
+        [self.repeatButton setImage:CM6RepeatIconImage(rm) forState:UIControlStateNormal];
+    }
 
     if (self.showingLyrics && [self.lyricsView hasLyrics]) {
         [self.lyricsView updatePlaybackElapsed:elapsed animated:YES];
@@ -1705,8 +1845,10 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
 
     float frac = (float)(clamped / self.trackDuration);
     [self.scrubber setValue:frac animated:NO];
-    self.elapsedLabel.text = CM6FormatTime(clamped, NO);
-    self.remainingLabel.text = CM6FormatTime(MAX(0.0, self.trackDuration - clamped), YES);
+    self.lastDisplayedElapsedSec = (NSInteger)floor(clamped + 0.5);
+    self.lastDisplayedRemainingSec = (NSInteger)floor(MAX(0.0, self.trackDuration - clamped) + 0.5);
+    self.elapsedLabel.text = CM6FormatTime((double)self.lastDisplayedElapsedSec, NO);
+    self.remainingLabel.text = CM6FormatTime((double)self.lastDisplayedRemainingSec, YES);
     if (self.showingLyrics && [self.lyricsView hasLyrics]) {
         [self.lyricsView updatePlaybackElapsed:clamped animated:YES];
     }
@@ -1732,10 +1874,6 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
 
 - (void)lyricsViewDidRequestSeekToTime:(double)seconds {
     [self commitSeekToSeconds:seconds];
-}
-
-- (void)lyricsViewDidToggleVisibility {
-    [self onArtworkTapped];
 }
 
 #pragma mark - Transport Actions
@@ -1792,6 +1930,7 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     MPMusicShuffleMode cur = ipod.shuffleMode;
     BOOL isOn = (cur == MPMusicShuffleModeSongs || cur == MPMusicShuffleModeAlbums);
     ipod.shuffleMode = isOn ? MPMusicShuffleModeOff : MPMusicShuffleModeSongs;
+    self.lastAppliedShuffleState = isOn ? 0 : 1;
     [self.shuffleButton setImage:CM6ShuffleIconImage(!isOn) forState:UIControlStateNormal];
 }
 
@@ -1806,58 +1945,147 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         next = MPMusicRepeatModeNone;
     }
     ipod.repeatMode = next;
+    self.lastAppliedRepeatState = (NSInteger)next;
     [self.repeatButton setImage:CM6RepeatIconImage(next) forState:UIControlStateNormal];
 }
 
 @end
 
 // ============================================================================
-// Cell Upgrade Helpers (Song Thumbnails + Playlist Mosaic Covers & Subtitles)
+// Zero-Exception, Zero-Loop Cell Enhancement (Songs Thumbnails + Playlists)
 // ============================================================================
 static const NSInteger kCM6ThumbTag = 61061;
 static const NSInteger kCM6PlaylistSubTag = 61062;
 static char kCM6CellBindKey;
+static BOOL gCM6InCellLayout = NO;
 
-static id CM6SafeValueForKey(id obj, NSString *key) {
-    if (!obj || key.length == 0) return nil;
-    @try {
-        return [obj valueForKey:key];
-    } @catch (NSException *e) {
-        return nil;
-    }
+static id CM6SafeObjectIvar(id obj, const char *ivarName) {
+    if (!obj || !ivarName) return nil;
+    Ivar iv = class_getInstanceVariable([obj class], ivarName);
+    if (iv == NULL) return nil;
+    const char *enc = ivar_getTypeEncoding(iv);
+    if (!enc || enc[0] != '@') return nil;
+    return object_getIvar(obj, iv);
 }
 
-static NSString *CM6ExtractTitleFromConfig(id cfg) {
-    if (!cfg) return nil;
-    NSArray *keys = [NSArray arrayWithObjects:@"_title", @"title", @"_displayTitle", nil];
-    for (NSString *k in keys) {
-        id v = CM6SafeValueForKey(cfg, k);
-        if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) return (NSString *)v;
+static id CM6GetConfiguration(id obj) {
+    if (!obj) return nil;
+    if ([obj respondsToSelector:@selector(configuration)]) {
+        @try {
+            return [obj configuration];
+        } @catch (NSException *e) {
+        }
     }
+    return CM6SafeObjectIvar(obj, "_configuration");
+}
+
+static id CM6GetEntityFromConfig(id cfg) {
+    if (!cfg) return nil;
+    if ([cfg respondsToSelector:@selector(entity)]) {
+        @try {
+            id e = [cfg entity];
+            if (e) return e;
+        } @catch (NSException *e) {
+        }
+    }
+    id iv = CM6SafeObjectIvar(cfg, "_entity");
+    if (iv) return iv;
+    iv = CM6SafeObjectIvar(cfg, "_mediaEntity");
+    if (iv) return iv;
+    if ([cfg respondsToSelector:@selector(mediaItem)]) {
+        @try {
+            id m = [cfg mediaItem];
+            if (m) return m;
+        } @catch (NSException *e) {
+        }
+    }
+    iv = CM6SafeObjectIvar(cfg, "_mediaItem");
+    if (iv) return iv;
+    if ([cfg respondsToSelector:@selector(playlist)]) {
+        @try {
+            id p = [cfg playlist];
+            if (p) return p;
+        } @catch (NSException *e) {
+        }
+    }
+    iv = CM6SafeObjectIvar(cfg, "_playlist");
+    if (iv) return iv;
+    if ([cfg respondsToSelector:@selector(representedObject)]) {
+        @try {
+            id r = [cfg representedObject];
+            if (r) return r;
+        } @catch (NSException *e) {
+        }
+    }
+    return CM6SafeObjectIvar(cfg, "_representedObject");
+}
+
+static NSString *CM6GetTitleFromConfig(id cfg) {
+    if (!cfg) return nil;
+    if ([cfg respondsToSelector:@selector(title)]) {
+        @try {
+            id t = [cfg title];
+            if ([t isKindOfClass:[NSString class]] && [(NSString *)t length] > 0) return (NSString *)t;
+        } @catch (NSException *e) {
+        }
+    }
+    if ([cfg respondsToSelector:@selector(stringForLabelAtIndex:)]) {
+        @try {
+            id s = [cfg stringForLabelAtIndex:0];
+            if ([s isKindOfClass:[NSString class]] && [(NSString *)s length] > 0) return (NSString *)s;
+        } @catch (NSException *e) {
+        }
+    }
+    id iv = CM6SafeObjectIvar(cfg, "_title");
+    if ([iv isKindOfClass:[NSString class]] && [(NSString *)iv length] > 0) return (NSString *)iv;
     return nil;
 }
 
-static UIView *CM6FindIUTableDrawView(UITableViewCell *cell) {
+static id CM6FindConfigurationForCell(UITableViewCell *cell, UIView **outDrawView) {
+    id cfg = CM6GetConfiguration(cell);
+    UIView *drawView = nil;
+    UIView *fallbackDraw = nil;
+
+    // 1. Prefer the actual iPodUI configuration/drawing subview inside cell.contentView
     for (UIView *sub in cell.contentView.subviews) {
         if (sub.tag == kCM6ThumbTag || sub.tag == kCM6PlaylistSubTag) continue;
-        NSString *cls = NSStringFromClass([sub class]);
-        if (cls && ([cls rangeOfString:@"CellContentView" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                    [cls rangeOfString:@"ConfigurationView" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-            return sub;
+        id subCfg = CM6GetConfiguration(sub);
+        if (subCfg) {
+            if (!cfg) cfg = subCfg;
+            if (!drawView) drawView = sub;
+        } else {
+            NSString *cls = NSStringFromClass([sub class]);
+            if (cls && ([cls rangeOfString:@"Configuration" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                        [cls rangeOfString:@"CellContent" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                if (!drawView) drawView = sub;
+            } else if (!fallbackDraw && sub.frame.size.width > 100.0f && ![sub isKindOfClass:[UIControl class]]) {
+                fallbackDraw = sub;
+            }
         }
     }
-    for (UIView *sub in cell.subviews) {
-        if (sub == cell.contentView) continue;
-        NSString *cls = NSStringFromClass([sub class]);
-        if (cls && [cls rangeOfString:@"TableCellContentView" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            return sub;
+    // 2. Also check direct cell subviews (some iOS 6 IUTableCell builds host configurationView on cell directly)
+    if (!cfg || !drawView) {
+        for (UIView *sub in cell.subviews) {
+            if (sub == cell.contentView || sub.tag == kCM6ThumbTag || sub.tag == kCM6PlaylistSubTag) continue;
+            id subCfg = CM6GetConfiguration(sub);
+            NSString *cls = NSStringFromClass([sub class]);
+            BOOL isCfgView = (subCfg != nil) ||
+                (cls && ([cls rangeOfString:@"Configuration" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                         [cls rangeOfString:@"CellContent" options:NSCaseInsensitiveSearch].location != NSNotFound));
+            if (isCfgView) {
+                if (!cfg && subCfg) cfg = subCfg;
+                if (!drawView) drawView = sub;
+            }
         }
     }
-    return nil;
+    if (!drawView) drawView = fallbackDraw;
+    if (outDrawView) *outDrawView = drawView;
+    return cfg;
 }
 
-static UIImageView *CM6EnsureThumbViewInCell(UITableViewCell *cell, CGFloat size, CGFloat cornerRadius) {
-    UIImageView *iv = (UIImageView *)[cell.contentView viewWithTag:kCM6ThumbTag];
+static UIImageView *CM6EnsureThumbInHost(UIView *host, CGFloat cellH, CGFloat size, CGFloat cornerRadius) {
+    if (!host) return nil;
+    UIImageView *iv = (UIImageView *)[host viewWithTag:kCM6ThumbTag];
     if (!iv) {
         iv = [[UIImageView alloc] initWithFrame:CGRectZero];
         iv.tag = kCM6ThumbTag;
@@ -1865,18 +2093,23 @@ static UIImageView *CM6EnsureThumbViewInCell(UITableViewCell *cell, CGFloat size
         iv.clipsToBounds = YES;
         iv.layer.borderWidth = 0.5f;
         iv.layer.borderColor = [UIColor colorWithWhite:0.0f alpha:0.20f].CGColor;
-        [cell.contentView addSubview:iv];
+        iv.layer.zPosition = 5.0f;
+        [host addSubview:iv];
     }
-    CGFloat h = cell.contentView.bounds.size.height;
-    if (h < 20.0f) h = cell.bounds.size.height;
-    iv.frame = CGRectMake(10.0f, floorf((float)((h - size) * 0.5f)), size, size);
-    iv.layer.cornerRadius = cornerRadius;
-    iv.hidden = NO;
+    CGRect target = CGRectMake(8.0f, floorf((float)((cellH - size) * 0.5f)), size, size);
+    if (!CGRectEqualToRect(iv.frame, target)) {
+        iv.frame = target;
+    }
+    if (iv.layer.cornerRadius != cornerRadius) {
+        iv.layer.cornerRadius = cornerRadius;
+    }
+    if (iv.hidden) iv.hidden = NO;
     return iv;
 }
 
-static UILabel *CM6EnsurePlaylistSubtitleInCell(UITableViewCell *cell) {
-    UILabel *lbl = (UILabel *)[cell.contentView viewWithTag:kCM6PlaylistSubTag];
+static UILabel *CM6EnsurePlaylistSubInHost(UIView *host, CGFloat leftX, CGFloat cellW, CGFloat cellH) {
+    if (!host) return nil;
+    UILabel *lbl = (UILabel *)[host viewWithTag:kCM6PlaylistSubTag];
     if (!lbl) {
         lbl = [[UILabel alloc] initWithFrame:CGRectZero];
         lbl.tag = kCM6PlaylistSubTag;
@@ -1886,88 +2119,81 @@ static UILabel *CM6EnsurePlaylistSubtitleInCell(UITableViewCell *cell) {
         lbl.font = [UIFont fontWithName:@"HelveticaNeue" size:12.0f];
         if (!lbl.font) lbl.font = [UIFont systemFontOfSize:12.0f];
         lbl.lineBreakMode = NSLineBreakByTruncatingTail;
-        [cell.contentView addSubview:lbl];
+        lbl.layer.zPosition = 6.0f;
+        [host addSubview:lbl];
     }
-    CGFloat w = cell.contentView.bounds.size.width;
-    CGFloat h = cell.contentView.bounds.size.height;
-    if (w < 100.0f) w = cell.bounds.size.width;
-    if (h < 20.0f) h = cell.bounds.size.height;
-    lbl.frame = CGRectMake(62.0f, floorf((float)(h * 0.5f + 3.0f)), MAX(80.0f, w - 82.0f), 16.0f);
-    lbl.hidden = NO;
+    CGRect target = CGRectMake(leftX, floorf((float)(cellH * 0.5f + 2.0f)), MAX(80.0f, cellW - leftX - 22.0f), 16.0f);
+    if (!CGRectEqualToRect(lbl.frame, target)) {
+        lbl.frame = target;
+    }
+    if (lbl.hidden) lbl.hidden = NO;
     return lbl;
 }
 
 static void CM6EnhanceMediaCell(UITableViewCell *cell) {
-    if (!cell) return;
+    if (!cell || gCM6InCellLayout) return;
     NSString *cellCls = NSStringFromClass([cell class]);
     if (!cellCls) return;
-    // Only touch Music.app / iPodUI table cells (never our own lyrics cells)
-    if ([cellCls rangeOfString:@"IU" options:0].location == NSNotFound &&
-        [cellCls rangeOfString:@"Media" options:0].location == NSNotFound) {
-        return;
-    }
+    if (![cellCls hasPrefix:@"IU"] && ![cellCls hasPrefix:@"MP"]) return;
 
-    id cfg = CM6SafeValueForKey(cell, @"_configuration");
-    if (!cfg) cfg = CM6SafeValueForKey(cell, @"configuration");
+    UIView *drawView = nil;
+    id cfg = CM6FindConfigurationForCell(cell, &drawView);
     if (!cfg) return;
 
     NSString *cfgCls = NSStringFromClass([cfg class]);
     if (!cfgCls) return;
 
-    // Skip cells that already have artwork (Albums, Podcasts, Audiobooks, Videos) or non-target rows
-    if ([cfgCls rangeOfString:@"Album" options:NSCaseInsensitiveSearch].location != NSNotFound &&
-        [cfgCls rangeOfString:@"Track" options:NSCaseInsensitiveSearch].location == NSNotFound) {
-        return;
-    }
+    // Skip rows that already have artwork or belong to Artists/Albums/Genres/More/Shuffle
     if ([cfgCls rangeOfString:@"Artist" options:NSCaseInsensitiveSearch].location != NSNotFound ||
         [cfgCls rangeOfString:@"Genre" options:NSCaseInsensitiveSearch].location != NSNotFound ||
         [cfgCls rangeOfString:@"Composer" options:NSCaseInsensitiveSearch].location != NSNotFound ||
         [cfgCls rangeOfString:@"Shuffle" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [cfgCls rangeOfString:@"Podcast" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [cfgCls rangeOfString:@"Video" options:NSCaseInsensitiveSearch].location != NSNotFound ||
         [cfgCls rangeOfString:@"More" options:NSCaseInsensitiveSearch].location != NSNotFound) {
         return;
     }
-
-    id entity = nil;
-    NSArray *entKeys = [NSArray arrayWithObjects:@"_entity", @"entity", @"_mediaEntity", @"_item", @"_playlist", @"representedObject", nil];
-    for (NSString *ek in entKeys) {
-        entity = CM6SafeValueForKey(cfg, ek);
-        if (entity) break;
+    if ([cfgCls rangeOfString:@"Album" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+        [cfgCls rangeOfString:@"Track" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+        [cfgCls rangeOfString:@"Song" options:NSCaseInsensitiveSearch].location == NSNotFound) {
+        return;
     }
 
-    UIView *drawView = CM6FindIUTableDrawView(cell);
-    CGFloat contentW = cell.contentView.bounds.size.width;
-    CGFloat contentH = cell.contentView.bounds.size.height;
+    id entity = CM6GetEntityFromConfig(cfg);
+    NSString *cfgTitle = CM6GetTitleFromConfig(cfg);
+    if (cfgTitle.length == 0 && cell.textLabel.text.length > 0) cfgTitle = cell.textLabel.text;
+
+    UIView *host = (drawView && drawView.superview) ? drawView.superview : cell.contentView;
+    CGFloat contentW = host.bounds.size.width;
+    CGFloat contentH = host.bounds.size.height;
     if (contentW < 100.0f) contentW = cell.bounds.size.width;
     if (contentH < 20.0f) contentH = cell.bounds.size.height;
 
+    gCM6InCellLayout = YES;
+
     // ---- CASE A: "Add Playlist..." row ("Thêm DS bài hát...") ----
-    NSString *cfgTitle = CM6ExtractTitleFromConfig(cfg);
-    if (cfgTitle.length == 0 && cell.textLabel.text.length > 0) cfgTitle = cell.textLabel.text;
     BOOL isAddPlaylistRow = ([cfgCls rangeOfString:@"AddPlaylist" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
                             (!entity && cfgTitle.length > 0 &&
                              ([cfgTitle rangeOfString:@"Th\u00eam DS" options:NSCaseInsensitiveSearch].location != NSNotFound ||
                               [cfgTitle rangeOfString:@"Add Playlist" options:NSCaseInsensitiveSearch].location != NSNotFound));
     if (isAddPlaylistRow) {
-        UIImageView *iv = CM6EnsureThumbViewInCell(cell, 40.0f, 6.0f);
-        iv.image = CM6AddPlaylistIconImage();
-        UILabel *sub = (UILabel *)[cell.contentView viewWithTag:kCM6PlaylistSubTag];
+        UIImageView *iv = CM6EnsureThumbInHost(host, contentH, 40.0f, 6.0f);
+        if (iv.image != CM6AddPlaylistIconImage()) iv.image = CM6AddPlaylistIconImage();
+        UILabel *sub = (UILabel *)[host viewWithTag:kCM6PlaylistSubTag];
         if (sub) sub.hidden = YES;
         if (drawView) {
             CGRect nf = CGRectMake(50.0f, 0.0f, MAX(80.0f, contentW - 50.0f), contentH);
-            if (!CGRectEqualToRect(drawView.frame, nf)) {
+            if (fabsf((float)(drawView.frame.origin.x - nf.origin.x)) > 0.5f ||
+                fabsf((float)(drawView.frame.size.width - nf.size.width)) > 0.5f) {
                 drawView.frame = nf;
                 [drawView setNeedsDisplay];
             }
-        } else if (cell.textLabel.text.length > 0) {
-            CGRect tf = cell.textLabel.frame;
-            if (tf.origin.x < 56.0f) {
-                cell.textLabel.frame = CGRectMake(60.0f, tf.origin.y, MAX(80.0f, contentW - 68.0f), tf.size.height);
-            }
         }
+        gCM6InCellLayout = NO;
         return;
     }
 
-    // ---- CASE B: Playlist row ("DS bài hát": Douyin, EDM, K-Pop, US-UK, V-Pop...) ----
+    // ---- CASE B: Playlist row ("DS bài hát") ----
     BOOL isPlaylistCfg = ([cfgCls rangeOfString:@"Playlist" options:NSCaseInsensitiveSearch].location != NSNotFound &&
                           [cfgCls rangeOfString:@"Track" options:NSCaseInsensitiveSearch].location == NSNotFound);
     MPMediaPlaylist *playlist = [entity isKindOfClass:[MPMediaPlaylist class]] ? (MPMediaPlaylist *)entity : nil;
@@ -1976,17 +2202,18 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     }
 
     if (playlist) {
-        UIImageView *iv = CM6EnsureThumbViewInCell(cell, 42.0f, 6.0f);
-        UILabel *subLbl = CM6EnsurePlaylistSubtitleInCell(cell);
+        CGFloat plThumbSz = (contentH >= 50.0f) ? 42.0f : 36.0f;
+        CGFloat plShiftX = plThumbSz + 10.0f;
+        UIImageView *iv = CM6EnsureThumbInHost(host, contentH, plThumbSz, 6.0f);
+        UILabel *subLbl = CM6EnsurePlaylistSubInHost(host, plShiftX + 8.0f, contentW, contentH);
         if (drawView) {
-            CGRect nf = CGRectMake(52.0f, -8.0f, MAX(80.0f, contentW - 52.0f), contentH);
-            if (!CGRectEqualToRect(drawView.frame, nf)) {
+            CGRect nf = CGRectMake(plShiftX, -8.0f, MAX(80.0f, contentW - plShiftX), contentH);
+            if (fabsf((float)(drawView.frame.origin.x - nf.origin.x)) > 0.5f ||
+                fabsf((float)(drawView.frame.origin.y - nf.origin.y)) > 0.5f ||
+                fabsf((float)(drawView.frame.size.width - nf.size.width)) > 0.5f) {
                 drawView.frame = nf;
                 [drawView setNeedsDisplay];
             }
-        } else if (cell.textLabel.text.length > 0) {
-            CGRect tf = cell.textLabel.frame;
-            cell.textLabel.frame = CGRectMake(62.0f, floorf((float)(contentH * 0.5f - 19.0f)), MAX(80.0f, contentW - 80.0f), MAX(20.0f, tf.size.height));
         }
 
         id pidObj = [playlist valueForProperty:MPMediaPlaylistPropertyPersistentID];
@@ -1997,36 +2224,41 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
             iv.image = CM6SongPlaceholderImage();
             subLbl.text = @"";
             __weak UITableViewCell *weakCell = cell;
+            __weak UIView *weakHost = host;
             [[CM6MediaCache sharedCache] loadPlaylistMeta:playlist completion:^(UIImage *mosaic, NSString *subtitle) {
                 UITableViewCell *sc = weakCell;
-                if (!sc) return;
+                UIView *sh = weakHost;
+                if (!sc || !sh) return;
                 NSString *curKey = objc_getAssociatedObject(sc, &kCM6CellBindKey);
                 if (![bindKey isEqualToString:curKey]) return;
-                UIImageView *curIV = (UIImageView *)[sc.contentView viewWithTag:kCM6ThumbTag];
-                UILabel *curSub = (UILabel *)[sc.contentView viewWithTag:kCM6PlaylistSubTag];
+                UIImageView *curIV = (UIImageView *)[sh viewWithTag:kCM6ThumbTag];
+                UILabel *curSub = (UILabel *)[sh viewWithTag:kCM6PlaylistSubTag];
                 if (curIV && mosaic) curIV.image = mosaic;
                 if (curSub && subtitle) curSub.text = subtitle;
             }];
         }
+        gCM6InCellLayout = NO;
         return;
     }
 
-    // ---- CASE C: Song row ("Bài hát" & Playlist tracks) ----
-    BOOL isSongCfg = ([cfgCls rangeOfString:@"Song" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                      [cfgCls rangeOfString:@"Track" options:NSCaseInsensitiveSearch].location != NSNotFound);
+    // ---- CASE C: Song row ("Bài hát" & Playlist song lists) ----
     MPMediaItem *song = [entity isKindOfClass:[MPMediaItem class]] ? (MPMediaItem *)entity : nil;
-    if (!song && isSongCfg && cfgTitle.length > 0) {
+    if (!song && cfgTitle.length > 0 &&
+        ([cfgCls rangeOfString:@"Song" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+         [cfgCls rangeOfString:@"Track" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+         [cfgCls rangeOfString:@"MediaItem" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
         song = [[CM6MediaCache sharedCache] songForTitle:cfgTitle];
     }
 
-    if (song && isSongCfg) {
-        UIImageView *iv = CM6EnsureThumbViewInCell(cell, 36.0f, 5.0f);
-        UILabel *sub = (UILabel *)[cell.contentView viewWithTag:kCM6PlaylistSubTag];
+    if (song) {
+        UIImageView *iv = CM6EnsureThumbInHost(host, contentH, 36.0f, 5.0f);
+        UILabel *sub = (UILabel *)[host viewWithTag:kCM6PlaylistSubTag];
         if (sub) sub.hidden = YES;
 
         if (drawView) {
-            CGRect nf = CGRectMake(46.0f, 0.0f, MAX(80.0f, contentW - 46.0f), contentH);
-            if (!CGRectEqualToRect(drawView.frame, nf)) {
+            CGRect nf = CGRectMake(44.0f, 0.0f, MAX(80.0f, contentW - 44.0f), contentH);
+            if (fabsf((float)(drawView.frame.origin.x - nf.origin.x)) > 0.5f ||
+                fabsf((float)(drawView.frame.size.width - nf.size.width)) > 0.5f) {
                 drawView.frame = nf;
                 [drawView setNeedsDisplay];
             }
@@ -2043,25 +2275,30 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
             } else {
                 iv.image = CM6SongPlaceholderImage();
                 __weak UITableViewCell *weakCell = cell;
+                __weak UIView *weakHost = host;
                 [[CM6MediaCache sharedCache] loadArtForSong:song completion:^(UIImage *img) {
                     UITableViewCell *sc = weakCell;
-                    if (!sc) return;
+                    UIView *sh = weakHost;
+                    if (!sc || !sh) return;
                     NSString *curKey = objc_getAssociatedObject(sc, &kCM6CellBindKey);
                     if (![bindKey isEqualToString:curKey]) return;
-                    UIImageView *curIV = (UIImageView *)[sc.contentView viewWithTag:kCM6ThumbTag];
+                    UIImageView *curIV = (UIImageView *)[sh viewWithTag:kCM6ThumbTag];
                     if (curIV && img) curIV.image = img;
                 }];
             }
         }
     }
+
+    gCM6InCellLayout = NO;
 }
 
 // ============================================================================
-// Now Playing Attachment Helper (Preserves Stock Top Bar & Tracklist Flip)
+// Now Playing Attachment (Zero viewDidLayoutSubviews Loop!)
 // ============================================================================
 static char kCM6NowPlayingOverlayKey;
+static __weak CM6NowPlayingOverlayView *gCM6ActiveNowPlayingOverlay = nil;
 
-static BOOL CM6IsNowPlayingController(UIViewController *vc) {
+static BOOL CM6IsNowPlayingFrontController(UIViewController *vc) {
     if (!vc) return NO;
     NSString *cls = NSStringFromClass([vc class]);
     if (!cls) return NO;
@@ -2070,33 +2307,16 @@ static BOOL CM6IsNowPlayingController(UIViewController *vc) {
             [cls rangeOfString:@"IUNowPlayingViewController" options:NSCaseInsensitiveSearch].location != NSNotFound);
 }
 
-static BOOL CM6NowPlayingIsShowingBackTracklist(UIViewController *vc) {
-    if (!vc || !vc.view) return NO;
-    for (UIViewController *child in vc.childViewControllers) {
-        NSString *cCls = NSStringFromClass([child class]);
-        if (cCls && [cCls rangeOfString:@"Back" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            if (child.isViewLoaded && child.view.superview && !child.view.hidden && child.view.alpha > 0.05f) {
-                return YES;
-            }
-        }
-    }
-    for (UIView *sub in vc.view.subviews) {
-        if ([sub isKindOfClass:[CM6NowPlayingOverlayView class]]) continue;
-        if (sub.hidden || sub.alpha <= 0.05f) continue;
-        NSString *cls = NSStringFromClass([sub class]);
-        if (cls && ([cls rangeOfString:@"AlbumBack" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                    [cls rangeOfString:@"BackView" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-            return YES;
-        }
-        if ([sub isKindOfClass:[UITableView class]]) {
-            return YES;
-        }
-    }
-    return NO;
+static BOOL CM6IsNowPlayingBackController(UIViewController *vc) {
+    if (!vc) return NO;
+    NSString *cls = NSStringFromClass([vc class]);
+    if (!cls) return NO;
+    return ([cls rangeOfString:@"NowPlaying" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+            [cls rangeOfString:@"Back" options:NSCaseInsensitiveSearch].location != NSNotFound);
 }
 
-static void CM6AttachAndLayoutNowPlayingOverlay(UIViewController *vc) {
-    if (!CM6IsNowPlayingController(vc) || !vc.view) return;
+static void CM6AttachNowPlayingOverlay(UIViewController *vc, BOOL startTimer) {
+    if (!CM6IsNowPlayingFrontController(vc) || !vc.view) return;
 
     CM6NowPlayingOverlayView *ov = objc_getAssociatedObject(vc, &kCM6NowPlayingOverlayKey);
     if (!ov) {
@@ -2108,7 +2328,6 @@ static void CM6AttachAndLayoutNowPlayingOverlay(UIViewController *vc) {
         [vc.view addSubview:ov];
     }
 
-    // Measure exact bottom of stock iOS 6 dark glossy Navigation Bar so we NEVER cover it
     CGFloat topInset = 0.0f;
     UINavigationBar *nb = vc.navigationController ? vc.navigationController.navigationBar : nil;
     if (nb && !nb.hidden && nb.superview) {
@@ -2125,41 +2344,53 @@ static void CM6AttachAndLayoutNowPlayingOverlay(UIViewController *vc) {
         ov.frame = targetFrame;
     }
 
-    BOOL showingBack = CM6NowPlayingIsShowingBackTracklist(vc);
-    ov.hidden = showingBack;
-    if (!showingBack) {
+    ov.hidden = NO;
+    if ([vc.view.subviews lastObject] != ov) {
         [vc.view bringSubviewToFront:ov];
+    }
+    gCM6ActiveNowPlayingOverlay = ov;
+    if (startTimer) {
         [ov startTracking];
-    } else {
-        [ov stopTracking];
     }
 }
 
 // ============================================================================
-// UIKit Hooks (Safe, Zero Private Link Dependencies, 100% iOS 6 Compatible)
+// UIKit Hooks (Zero Layout Loops, Zero Private Link Dependencies)
 // ============================================================================
 
 %hook UIViewController
 
-- (void)viewDidAppear:(BOOL)animated {
+- (void)viewWillAppear:(BOOL)animated {
     %orig;
-    if (CM6IsNowPlayingController(self)) {
-        CM6AttachAndLayoutNowPlayingOverlay(self);
+    if (CM6IsNowPlayingFrontController(self)) {
+        CM6AttachNowPlayingOverlay(self, NO);
+    } else if (CM6IsNowPlayingBackController(self)) {
+        CM6NowPlayingOverlayView *ov = gCM6ActiveNowPlayingOverlay;
+        if (ov) {
+            ov.hidden = YES;
+            [ov stopTracking];
+        }
     }
 }
 
-- (void)viewDidLayoutSubviews {
+- (void)viewDidAppear:(BOOL)animated {
     %orig;
-    if (CM6IsNowPlayingController(self)) {
-        CM6AttachAndLayoutNowPlayingOverlay(self);
+    if (CM6IsNowPlayingFrontController(self)) {
+        CM6AttachNowPlayingOverlay(self, YES);
     }
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
-    if (CM6IsNowPlayingController(self)) {
+    if (CM6IsNowPlayingFrontController(self)) {
         CM6NowPlayingOverlayView *ov = objc_getAssociatedObject(self, &kCM6NowPlayingOverlayKey);
         if (ov) [ov stopTracking];
+    } else if (CM6IsNowPlayingBackController(self)) {
+        CM6NowPlayingOverlayView *ov = gCM6ActiveNowPlayingOverlay;
+        if (ov) {
+            ov.hidden = NO;
+            [ov startTracking];
+        }
     }
 }
 
@@ -2174,15 +2405,17 @@ static void CM6AttachAndLayoutNowPlayingOverlay(UIViewController *vc) {
 
 - (void)prepareForReuse {
     %orig;
-    UIImageView *iv = (UIImageView *)[self.contentView viewWithTag:kCM6ThumbTag];
-    if (iv) {
+    UIView *iv = [self.contentView viewWithTag:kCM6ThumbTag];
+    if (!iv) iv = [self viewWithTag:kCM6ThumbTag];
+    if ([iv isKindOfClass:[UIImageView class]]) {
         iv.hidden = YES;
-        iv.image = nil;
+        [(UIImageView *)iv setImage:nil];
     }
-    UILabel *sub = (UILabel *)[self.contentView viewWithTag:kCM6PlaylistSubTag];
-    if (sub) {
+    UIView *sub = [self.contentView viewWithTag:kCM6PlaylistSubTag];
+    if (!sub) sub = [self viewWithTag:kCM6PlaylistSubTag];
+    if ([sub isKindOfClass:[UILabel class]]) {
         sub.hidden = YES;
-        sub.text = @"";
+        [(UILabel *)sub setText:@""];
     }
     objc_setAssociatedObject(self, &kCM6CellBindKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
