@@ -104,6 +104,14 @@ jobs:
           inject_symbols("usr/lib/libc++abi.tbd", [
               "___gxx_personality_sj0",
           ])
+          inject_symbols("usr/lib/system/libcompiler_rt.tbd", [
+              "___umodsi3",
+              "___udivsi3",
+              "___modsi3",
+              "___divsi3",
+              "___udivmodsi4",
+              "___divmodsi4",
+          ])
           PYEOF
 
       - name: Build ClassicMusic6 (.deb)
