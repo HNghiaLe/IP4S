@@ -37,7 +37,6 @@
 - (id)entity;
 - (id)mediaEntity;
 - (id)mediaItem;
-- (id)item;
 - (id)playlist;
 - (id)representedObject;
 - (id)dataSource;
@@ -2720,13 +2719,8 @@ static id CM6GetEntityFromConfig(id cfg) {
     }
     iv = CM6SafeObjectIvar(cfg, "_mediaItem");
     if (iv) return iv;
-    if ([cfg respondsToSelector:@selector(item)]) {
-        @try {
-            id it = [cfg item];
-            if (it && [it isKindOfClass:[MPMediaEntity class]]) return it;
-        } @catch (NSException *e) {
-        }
-    }
+    iv = CM6SafeObjectIvar(cfg, "_item");
+    if (iv && [iv isKindOfClass:[MPMediaEntity class]]) return iv;
     if ([cfg respondsToSelector:@selector(playlist)]) {
         @try {
             id p = [cfg playlist];
