@@ -20,6 +20,13 @@
 // ============================================================================
 // Private iPodUI & MediaPlayer In-Process Selector Declarations (Zero private linking)
 // ============================================================================
+@interface IUMediaTableCell : UITableViewCell
+@end
+@interface IUTableCell : UITableViewCell
+@end
+@interface MPAVController : NSObject
+@end
+
 @interface NSObject (CM6InProcessPrivate)
 // IUMediaTableCell / IUTableCellConfiguration
 - (id)configuration;
@@ -2970,17 +2977,17 @@ static void CM6AttachMiniPlayerBar(UITabBarController *tbc) {
 
 - (void)layoutSubviews {
     %orig;
-    CM6EnhanceMediaCell(self);
+    CM6EnhanceMediaCell((UITableViewCell *)self);
 }
 
 - (void)setConfiguration:(id)cfg {
     %orig;
-    CM6EnhanceMediaCell(self);
+    CM6EnhanceMediaCell((UITableViewCell *)self);
 }
 
 - (void)prepareForReuse {
     %orig;
-    CM6ResetCellEnhancement(self);
+    CM6ResetCellEnhancement((UITableViewCell *)self);
 }
 
 %end
@@ -2993,17 +3000,17 @@ static void CM6AttachMiniPlayerBar(UITabBarController *tbc) {
 
 - (void)layoutSubviews {
     %orig;
-    CM6EnhanceMediaCell(self);
+    CM6EnhanceMediaCell((UITableViewCell *)self);
 }
 
 - (void)setConfiguration:(id)cfg {
     %orig;
-    CM6EnhanceMediaCell(self);
+    CM6EnhanceMediaCell((UITableViewCell *)self);
 }
 
 - (void)prepareForReuse {
     %orig;
-    CM6ResetCellEnhancement(self);
+    CM6ResetCellEnhancement((UITableViewCell *)self);
 }
 
 %end
