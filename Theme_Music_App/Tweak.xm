@@ -435,7 +435,9 @@ static UIImage *CM6PlaylistMosaicImage(NSArray *images) {
         quads[2] = CGRectMake(0.0f, half, half, half);
         quads[3] = CGRectMake(half, half, half, half);
         for (NSUInteger i = 0; i < 4; i++) {
-            UIImage *im = [images objectAtIndex:(i % cnt)];
+            NSUInteger pick = i;
+            while (pick >= cnt) pick -= cnt;
+            UIImage *im = [images objectAtIndex:pick];
             [im drawInRect:quads[i]];
         }
         // Crisp 0.5pt hairline cross separating the 4 mosaic tiles
