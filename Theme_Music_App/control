@@ -1,6 +1,6 @@
 Package: com.solidglass.classicmusic6
 Name: ClassicMusic6
-Version: 1.0.1
+Version: 1.1.0
 Architecture: iphoneos-arm
 Description: Stock-faithful iOS 6 Music.app enhancement for iPhone 4S (armv7): real-time synced Lyrics (LRC + smart weighted auto-sync + tap-to-sync), bottom classic metallic scrubber/Repeat/Shuffle deck, album art thumbnails in Song List, and 2x2 mosaic covers with song count & duration in Playlists.
 Maintainer: SolidGlass26
