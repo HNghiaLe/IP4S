@@ -1,4 +1,4 @@
-// ClassicMusic6 v1.3.1 - Ultra-Smooth Stock-Faithful iOS 6.1.3 Music.app Enhancements
+// ClassicMusic6 v1.3.2 - Ultra-Smooth Stock-Faithful iOS 6.1.3 Music.app Enhancements
 // Built on the proven v1.1.0 in-process MPAVController foundation (zero crash, zero IPC deadlock, low RAM)
 // Target: iPhone 4S (armv7, iOS 6.1.3, 320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod | ARC
 // Zero Obj-C literals | Zero Obj-C subscripting | Zero iOS 7+ APIs | Unix LF only
@@ -1098,9 +1098,8 @@ static void CM6EnhanceVisibleMediaCellsInView(UIView *root);
                 self.allSongSectionsSnapshot = finalSecs;
                 self.songsByTitleSnapshot = finalMap;
                 self.songIndexLoading = NO;
-                UIWindow *kw = [[UIApplication sharedApplication] keyWindow];
-                if (kw) {
-                    CM6EnhanceVisibleMediaCellsInView(kw);
+                for (UIWindow *win in [[UIApplication sharedApplication] windows]) {
+                    CM6EnhanceVisibleMediaCellsInView(win);
                 }
             });
         }
@@ -3619,11 +3618,11 @@ static id CM6SafeObjectIvar(id obj, const char *ivarName) {
     return object_getIvar(obj, iv);
 }
 
-// Safely scans ONLY object ('@') ivars up to 3 class levels for MPMediaItem / MPMediaPlaylist
-static id CM6SafeScanForMediaEntity(id obj) {
+// Safely scans ONLY object ('@') ivars up to 8 class levels for MPMediaItem / MPMediaPlaylist
+static id CM6SafeScanForMediaEntityInternal(id obj, int recurseDepth) {
     if (!obj) return nil;
     Class cls = [obj class];
-    for (int depth = 0; depth < 3 && cls != Nil && cls != [NSObject class] && cls != [UIView class] && cls != [UITableViewCell class]; depth++) {
+    for (int depth = 0; depth < 8 && cls != Nil && cls != [NSObject class] && cls != [UIView class] && cls != [UITableViewCell class]; depth++) {
         unsigned int count = 0;
         Ivar *ivars = class_copyIvarList(cls, &count);
         if (ivars != NULL) {
@@ -3631,9 +3630,20 @@ static id CM6SafeScanForMediaEntity(id obj) {
                 const char *enc = ivar_getTypeEncoding(ivars[i]);
                 if (!enc || enc[0] != '@') continue;
                 id val = object_getIvar(obj, ivars[i]);
-                if (val && ([val isKindOfClass:[MPMediaItem class]] || [val isKindOfClass:[MPMediaPlaylist class]])) {
+                if (!val) continue;
+                if ([val isKindOfClass:[MPMediaItem class]] || [val isKindOfClass:[MPMediaPlaylist class]]) {
                     free(ivars);
                     return val;
+                }
+                if (recurseDepth > 0) {
+                    NSString *vc = NSStringFromClass([val class]);
+                    if (vc && ([vc hasPrefix:@"IU"] || [vc hasPrefix:@"MP"])) {
+                        id nested = CM6SafeScanForMediaEntityInternal(val, recurseDepth - 1);
+                        if (nested) {
+                            free(ivars);
+                            return nested;
+                        }
+                    }
                 }
             }
             free(ivars);
@@ -3641,6 +3651,10 @@ static id CM6SafeScanForMediaEntity(id obj) {
         cls = class_getSuperclass(cls);
     }
     return nil;
+}
+
+static id CM6SafeScanForMediaEntity(id obj) {
+    return CM6SafeScanForMediaEntityInternal(obj, 1);
 }
 
 static id CM6GetConfiguration(id obj) {
@@ -3836,31 +3850,97 @@ static void CM6ExtractCellStrings(UITableViewCell *cell, id cfg, NSString **outT
     if (outSub) *outSub = sub;
 }
 
+static NSString *CM6TableHeaderTitleForSection(UITableView *tv, NSInteger section) {
+    if (!tv || section < 0) return nil;
+    id ds = tv.dataSource;
+    if (ds && [ds respondsToSelector:@selector(tableView:titleForHeaderInSection:)]) {
+        @try {
+            NSString *t = [ds tableView:tv titleForHeaderInSection:section];
+            if ([t isKindOfClass:[NSString class]] && t.length > 0) return t;
+        } @catch (NSException *e) {
+        }
+    }
+    return nil;
+}
+
 static id CM6EntityFromItemsAndSections(NSArray *items, NSArray *secs, UITableView *tv, NSIndexPath *ip) {
     if (!items || items.count == 0 || !tv || !ip) return nil;
-    if (secs && secs.count > 0) {
-        NSInteger tvSecs = [tv numberOfSections];
-        NSInteger secOffset = tvSecs - (NSInteger)secs.count;
-        if (secOffset < 0 || ip.section < secOffset) return nil;
-        NSUInteger secIdx = (NSUInteger)(ip.section - secOffset);
-        if (secIdx >= secs.count) return nil;
-        MPMediaQuerySection *sec = [secs objectAtIndex:secIdx];
-        NSInteger tvRows = [tv numberOfRowsInSection:ip.section];
-        NSInteger rowOffset = (ip.section == secOffset) ? (tvRows - (NSInteger)sec.range.length) : 0;
-        if (rowOffset < 0) rowOffset = 0;
-        if (ip.row < rowOffset) return nil;
-        NSUInteger idx = sec.range.location + (NSUInteger)(ip.row - rowOffset);
-        if (idx < items.count) return [items objectAtIndex:idx];
+    NSInteger tvSecs = [tv numberOfSections];
+    if (tvSecs <= 0 || ip.section < 0 || ip.section >= tvSecs) return nil;
+
+    NSString *header0 = CM6TableHeaderTitleForSection(tv, 0);
+    BOOL hasLeadingActionSec = (tvSecs > 1 && header0.length == 0 && [tv numberOfRowsInSection:0] <= 2);
+    if (hasLeadingActionSec && ip.section == 0) {
+        // Section 0 is "Ngau nhien" (Shuffle) action row -> never attach song artwork!
         return nil;
+    }
+
+    // Method A: Exact section header title match ("A", "B", "D", "Đ", "#", ...)
+    NSString *curHeader = CM6TableHeaderTitleForSection(tv, ip.section);
+    if (curHeader.length > 0 && secs && secs.count > 0) {
+        for (MPMediaQuerySection *sec in secs) {
+            if (sec.title.length > 0 && [sec.title caseInsensitiveCompare:curHeader] == NSOrderedSame) {
+                NSInteger tvRows = [tv numberOfRowsInSection:ip.section];
+                NSInteger rowOffset = tvRows - (NSInteger)sec.range.length;
+                if (rowOffset < 0) rowOffset = 0;
+                if (ip.row >= rowOffset) {
+                    NSUInteger idx = sec.range.location + (NSUInteger)(ip.row - rowOffset);
+                    if (idx < items.count) return [items objectAtIndex:idx];
+                }
+                break;
+            }
+        }
+    }
+
+    // Method B: Exact cumulative flat row index across song sections (immune to Vietnamese locale section split/merge!)
+    NSInteger startSec = hasLeadingActionSec ? 1 : 0;
+    if (ip.section >= startSec) {
+        NSUInteger totalSongRows = 0;
+        NSUInteger flatIdx = 0;
+        for (NSInteger s = startSec; s < tvSecs; s++) {
+            NSInteger rc = [tv numberOfRowsInSection:s];
+            if (rc < 0) rc = 0;
+            if (s < ip.section) flatIdx += (NSUInteger)rc;
+            totalSongRows += (NSUInteger)rc;
+        }
+        flatIdx += (NSUInteger)ip.row;
+        // Verify this table matches the songs list count (not a filtered search results table)
+        NSInteger diff = (NSInteger)totalSongRows - (NSInteger)items.count;
+        if (diff >= -2 && diff <= 2) {
+            NSInteger adj = (diff > 0 && ip.section == startSec) ? diff : 0;
+            if ((NSInteger)flatIdx >= adj) {
+                NSUInteger idx = flatIdx - (NSUInteger)adj;
+                if (idx < items.count) return [items objectAtIndex:idx];
+            }
+        }
+    }
+
+    // Method C: Section-offset fallback
+    if (secs && secs.count > 0) {
+        NSInteger secOffset = tvSecs - (NSInteger)secs.count;
+        if (secOffset >= 0 && ip.section >= secOffset) {
+            NSUInteger secIdx = (NSUInteger)(ip.section - secOffset);
+            if (secIdx < secs.count) {
+                MPMediaQuerySection *sec = [secs objectAtIndex:secIdx];
+                NSInteger tvRows = [tv numberOfRowsInSection:ip.section];
+                NSInteger rowOffset = (ip.section == secOffset) ? (tvRows - (NSInteger)sec.range.length) : 0;
+                if (rowOffset < 0) rowOffset = 0;
+                if (ip.row >= rowOffset) {
+                    NSUInteger idx = sec.range.location + (NSUInteger)(ip.row - rowOffset);
+                    if (idx < items.count) return [items objectAtIndex:idx];
+                }
+            }
+        }
     } else {
         NSInteger tvRows = [tv numberOfRowsInSection:ip.section];
         NSInteger rowOffset = tvRows - (NSInteger)items.count;
         if (rowOffset < 0) rowOffset = 0;
-        if (ip.row < rowOffset) return nil;
-        NSUInteger idx = (NSUInteger)(ip.row - rowOffset);
-        if (idx < items.count) return [items objectAtIndex:idx];
-        return nil;
+        if (ip.row >= rowOffset) {
+            NSUInteger idx = (NSUInteger)(ip.row - rowOffset);
+            if (idx < items.count) return [items objectAtIndex:idx];
+        }
     }
+    return nil;
 }
 
 static id CM6EntityFromTableViewCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip, BOOL isSongsScreen, BOOL *outIsAddPlaylistRow) {
@@ -4211,8 +4291,23 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     UITableView *tv = CM6FindTableViewForCell(cell);
     UIViewController *vc = tv ? CM6FindViewControllerForView(tv) : nil;
     NSString *vcCls = vc ? NSStringFromClass([vc class]) : nil;
-    NSString *vcTitle = vc ? (vc.navigationItem.title.length > 0 ? vc.navigationItem.title : vc.title) : nil;
     NSString *dsCls = (tv && tv.dataSource) ? NSStringFromClass([tv.dataSource class]) : nil;
+
+    // Resolve visible navigation bar title & active tab title even across nested iPodUI child controllers!
+    UITabBarController *tbc = vc ? vc.tabBarController : nil;
+    if (!tbc && gCM6MiniPlayerBar) tbc = gCM6MiniPlayerBar.ownerTabBarController;
+    UINavigationController *nav = vc ? vc.navigationController : nil;
+    if (!nav && tbc && [tbc.selectedViewController isKindOfClass:[UINavigationController class]]) {
+        nav = (UINavigationController *)tbc.selectedViewController;
+    }
+    NSString *vcTitle = nil;
+    if (vc && vc.navigationItem.title.length > 0) vcTitle = vc.navigationItem.title;
+    else if (vc && vc.title.length > 0) vcTitle = vc.title;
+    else if (nav && nav.navigationBar.topItem.title.length > 0) vcTitle = nav.navigationBar.topItem.title;
+    else if (nav && nav.topViewController.navigationItem.title.length > 0) vcTitle = nav.topViewController.navigationItem.title;
+    else if (nav && nav.topViewController.title.length > 0) vcTitle = nav.topViewController.title;
+    NSString *tabTitle = (tbc && tbc.tabBar.selectedItem.title.length > 0) ? tbc.tabBar.selectedItem.title : nil;
+    BOOL isAtTabRoot = (!nav || nav.viewControllers.count <= 1);
 
     // Exclude non-song/non-playlist screens (Albums, Artists, More, Shuffle, Genres, etc.)
     if (cfgCls) {
@@ -4236,19 +4331,26 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
 
     BOOL isSongsScreen = NO;
     BOOL isExcludedScreen = NO;
-    if (vcTitle.length > 0) {
-        if ([vcTitle caseInsensitiveCompare:@"B\u00e0i h\u00e1t"] == NSOrderedSame ||
-            [vcTitle caseInsensitiveCompare:@"Songs"] == NSOrderedSame ||
-            [vcTitle rangeOfString:@"T\u1ea5t c\u1ea3 B\u00e0i h\u00e1t" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [vcTitle rangeOfString:@"All Songs" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+    NSString *effectiveTitle = vcTitle.length > 0 ? vcTitle : (isAtTabRoot ? tabTitle : nil);
+    if (effectiveTitle.length > 0) {
+        if ([effectiveTitle caseInsensitiveCompare:@"B\u00e0i h\u00e1t"] == NSOrderedSame ||
+            [effectiveTitle caseInsensitiveCompare:@"Songs"] == NSOrderedSame ||
+            [effectiveTitle rangeOfString:@"T\u1ea5t c\u1ea3 B\u00e0i h\u00e1t" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [effectiveTitle rangeOfString:@"All Songs" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             isSongsScreen = YES;
-        } else if ([vcTitle caseInsensitiveCompare:@"Album"] == NSOrderedSame ||
-                   [vcTitle caseInsensitiveCompare:@"Albums"] == NSOrderedSame ||
-                   [vcTitle caseInsensitiveCompare:@"Ngh\u1ec7 s\u0129"] == NSOrderedSame ||
-                   [vcTitle caseInsensitiveCompare:@"Artists"] == NSOrderedSame ||
-                   [vcTitle caseInsensitiveCompare:@"Th\u00eam"] == NSOrderedSame ||
-                   [vcTitle caseInsensitiveCompare:@"More"] == NSOrderedSame) {
+        } else if ([effectiveTitle caseInsensitiveCompare:@"Album"] == NSOrderedSame ||
+                   [effectiveTitle caseInsensitiveCompare:@"Albums"] == NSOrderedSame ||
+                   [effectiveTitle caseInsensitiveCompare:@"Ngh\u1ec7 s\u0129"] == NSOrderedSame ||
+                   [effectiveTitle caseInsensitiveCompare:@"Artists"] == NSOrderedSame ||
+                   [effectiveTitle caseInsensitiveCompare:@"Th\u00eam"] == NSOrderedSame ||
+                   [effectiveTitle caseInsensitiveCompare:@"More"] == NSOrderedSame) {
             isExcludedScreen = YES;
+        }
+    }
+    if (!isSongsScreen && !isExcludedScreen && isAtTabRoot && tabTitle.length > 0) {
+        if ([tabTitle caseInsensitiveCompare:@"B\u00e0i h\u00e1t"] == NSOrderedSame ||
+            [tabTitle caseInsensitiveCompare:@"Songs"] == NSOrderedSame) {
+            isSongsScreen = YES;
         }
     }
     if (!isSongsScreen && ((cfgCls && [cfgCls rangeOfString:@"Song" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
@@ -4752,6 +4854,29 @@ static void CM6AttachMiniPlayerBar(UITabBarController *tbc) {
     CM6MiniPlayerBar *bar = gCM6MiniPlayerBar;
     if (bar && bar.ownerTabBarController == self) {
         [bar refreshState];
+    }
+    UIView *selView = self.selectedViewController.view;
+    if (selView) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CM6EnhanceVisibleMediaCellsInView(selView);
+        });
+    }
+}
+
+%end
+
+%hook UITableView
+
+- (void)reloadData {
+    %orig;
+    if (!CM6IsInsideOwnOverlay(self)) {
+        __weak UITableView *weakTV = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UITableView *st = weakTV;
+            if (st && st.window) {
+                CM6EnhanceVisibleMediaCellsInView(st);
+            }
+        });
     }
 }
 
