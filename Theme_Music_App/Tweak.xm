@@ -492,7 +492,7 @@ static UIImage *CM6LargePlaceholderArtworkImage(void) {
 @property (nonatomic, strong) NSMutableDictionary *songByTitleMap;
 @property (nonatomic, strong) NSMutableDictionary *playlistByNameMap;
 @property (nonatomic, assign) BOOL indexBuilt;
-@property (nonatomic, assign) dispatch_queue_t decodeQueue;
+@property (nonatomic, strong) dispatch_queue_t decodeQueue;
 + (CM6MediaCache *)sharedCache;
 - (void)ensureIndexBuilt;
 - (void)invalidateIndex;
