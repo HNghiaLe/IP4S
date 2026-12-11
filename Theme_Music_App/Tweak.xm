@@ -1,18 +1,20 @@
-// ClassicMusic6 v2.1.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
+// ClassicMusic6 v2.2.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
 // Built on the proven v1.1.0 in-process MPAVController foundation (zero crash, zero IPC deadlock, low RAM)
 // Target: iPhone 4S (armv7, iOS 6.1.3, 320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod | ARC
 // Zero Obj-C literals | Zero Obj-C subscripting | Zero iOS 7+ APIs | Unix LF only
 //
-// v2.1.0 Key Improvements:
-//   1. Clean Square Classic iOS 6 New Playlist Alert: crisp #F2F3F5 rectangular card with subtle 4pt
-//      corners, clean white text field, silver Cancel & dark Save buttons (zero stretched side glow).
-//   2. Simplified Playlist Detail Banner: removed "Sua" button, keeping only light-silver "Xoa" button
-//      for a cleaner header and wider title/subtitle area.
-//   3. Centered Volume Knob & Clean Lyrics Toggle: vertically centered chrome thumb on the brushed silver
-//      volume bar; removed tap-empty-space-to-close lyrics while keeping artwork/pill toggle intact.
-//   4. Redesigned Now Playing Back / Info Screen (CM6NowPlayingInfoOverlayView): replaces the sparse dark
-//      flip view with hero artwork, 5-star rating, audio format badge, full track/artist metadata,
-//      live Sleep Timer shortcut, and playable Same Album / More by Artist tracklist (0% idle CPU).
+// v2.2.0 Key Improvements:
+//   1. Silky 60fps Lyrics Toggle: pre-measures all lyric line heights incrementally on idle runloop
+//      slices after load, disables PowerVR offscreen group-opacity FBO, removes active-line transform
+//      re-rasterization, and fades dimBackdrop + tableView directly for zero-stutter reveal.
+//   2. 4-Layer Guaranteed Related Track Playback in Now Playing Info ("Bai khac cua <Artist>"):
+//      works even when launched from a Playlist without ever opening the Songs tab (native album row
+//      -> O(1) active feeder jump -> direct MPMediaQueryQueueFeeder reload -> lazy Songs tab fallback),
+//      plus crisp flat blue vector play triangle replacing iOS 6 emoji box.
+//   3. Fixed Playlist "Xoa" 3-Option Action Menu: tapping "Xoa" now presents a clean native iOS 6
+//      UIActionSheet with "Xoa bai hat" (inline delete mode with album art intact + Done button),
+//      "Chinh sua danh sach" (native iOS 6 Edit mode with guaranteed Done return & zero blank screen),
+//      and "Xoa danh sach" (deletes the playlist cleanly via IUPlaylistsDataSource & pops back).
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -88,6 +90,9 @@
 - (id)feeder;
 - (NSUInteger)currentIndex;
 - (NSUInteger)indexOfMediaItem:(MPMediaItem *)item;
+- (void)setQuery:(id)query;
+- (void)reloadFeederWithStartQueueIndex:(unsigned int)index;
+- (void)setAllowsGroupOpacity:(BOOL)allows;
 // Navigation helpers
 - (id)context;
 - (id)rootContext;
@@ -2768,8 +2773,10 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
 @property (nonatomic, assign) NSInteger activeIndex;
 @property (nonatomic, assign) NSInteger lastWordHighlightIndex;
 @property (nonatomic, assign) CFTimeInterval userScrollHoldUntil;
+@property (nonatomic, assign) NSUInteger premeasureGeneration;
 - (void)loadLyricsAsync:(NSString *)rawLyrics mediaItem:(MPMediaItem *)mediaItem duration:(double)duration trackKey:(NSString *)trackKey title:(NSString *)title artist:(NSString *)artist;
 - (void)updatePlaybackElapsed:(double)elapsed animated:(BOOL)animated;
+- (void)prepareForPresentationAtElapsed:(double)elapsed;
 - (BOOL)hasLyrics;
 @end
 
@@ -2783,23 +2790,34 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         self.lastWordHighlightIndex = -1;
         self.userSyncScale = 1.0;
 
+        // Avoid offscreen GPU group-opacity FBO on PowerVR SGX543MP2 when fading lyrics!
+        if ([self.layer respondsToSelector:@selector(setAllowsGroupOpacity:)]) {
+            [self.layer setAllowsGroupOpacity:NO];
+        }
+
         // Single consistent font prevents vertical reflow jitter during 60fps line transitions
         self.lyricFont = [UIFont fontWithName:@"HelveticaNeue-Bold" size:15.5f];
         if (!self.lyricFont) self.lyricFont = [UIFont boldSystemFontOfSize:15.5f];
 
         self.dimBackdrop = [[UIView alloc] initWithFrame:self.bounds];
         self.dimBackdrop.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.58f];
+        self.dimBackdrop.alpha = 0.0f;
         self.dimBackdrop.userInteractionEnabled = NO;
         [self addSubview:self.dimBackdrop];
 
         self.tableView = [[UITableView alloc] initWithFrame:self.bounds style:UITableViewStylePlain];
         self.tableView.backgroundColor = [UIColor clearColor];
         self.tableView.opaque = NO;
+        self.tableView.alpha = 0.0f;
+        self.tableView.scrollsToTop = NO;
         self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
         self.tableView.showsVerticalScrollIndicator = NO;
         self.tableView.showsHorizontalScrollIndicator = NO;
         self.tableView.dataSource = self;
         self.tableView.delegate = self;
+        if ([self.tableView.layer respondsToSelector:@selector(setAllowsGroupOpacity:)]) {
+            [self.tableView.layer setAllowsGroupOpacity:NO];
+        }
         [self addSubview:self.tableView];
 
         self.toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -2854,7 +2872,29 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     }];
 }
 
+- (void)premeasureSliceFromIndex:(NSUInteger)startIdx generation:(NSUInteger)gen maxWidth:(CGFloat)maxW {
+    if (gen != self.premeasureGeneration || !self.lines || startIdx >= self.lines.count) return;
+    NSUInteger endIdx = MIN(self.lines.count, startIdx + 24);
+    UIFont *font = self.lyricFont;
+    CGSize bound = CGSizeMake(maxW, 130.0f);
+    for (NSUInteger i = startIdx; i < endIdx; i++) {
+        CM6LyricLine *ln = [self.lines objectAtIndex:i];
+        if (ln.cachedHeight <= 1.0f) {
+            CGSize sz = [ln.text sizeWithFont:font constrainedToSize:bound lineBreakMode:NSLineBreakByWordWrapping];
+            ln.cachedHeight = MAX(30.0f, ceilf((float)sz.height) + 14.0f);
+        }
+    }
+    if (endIdx < self.lines.count) {
+        __weak CM6LyricsView *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CM6LyricsView *ss = weakSelf;
+            if (ss) [ss premeasureSliceFromIndex:endIdx generation:gen maxWidth:maxW];
+        });
+    }
+}
+
 - (void)applyParsedBundle:(CM6ParsedLyricsBundle *)bundle savedOffset:(double)savedOffset savedScale:(double)savedScale {
+    self.premeasureGeneration++;
     self.lines = bundle ? bundle.lines : nil;
     self.isExactLRC = bundle ? bundle.isExactLRC : NO;
     self.userSyncOffset = self.isExactLRC ? 0.0 : savedOffset;
@@ -2863,6 +2903,16 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     self.activeIndex = -1;
     self.lastWordHighlightIndex = -1;
     BOOL has = (self.lines && self.lines.count > 0);
+    if (has) {
+        CGFloat maxW = MAX(180.0f, (self.tableView.bounds.size.width > 80.0f ? self.tableView.bounds.size.width : 320.0f) - 44.0f);
+        self.cachedHeightWidth = maxW;
+        NSUInteger gen = self.premeasureGeneration;
+        __weak CM6LyricsView *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CM6LyricsView *ss = weakSelf;
+            if (ss) [ss premeasureSliceFromIndex:0 generation:gen maxWidth:maxW];
+        });
+    }
     [self.tableView reloadData];
     if (has) {
         [self.tableView setContentOffset:CGPointMake(0.0f, -self.tableView.contentInset.top) animated:NO];
@@ -2870,6 +2920,30 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     if (self.delegate) {
         [self.delegate lyricsViewDidFinishLoading:has];
     }
+}
+
+- (void)prepareForPresentationAtElapsed:(double)elapsed {
+    if (!self.lines || self.lines.count == 0) return;
+    self.userScrollHoldUntil = 0.0;
+    // Ensure any remaining unmeasured lines are cached once before reveal so tap-fade runs at locked 60fps
+    CGFloat maxW = MAX(180.0f, (self.tableView.bounds.size.width > 80.0f ? self.tableView.bounds.size.width : 320.0f) - 44.0f);
+    if (fabsf((float)(self.cachedHeightWidth - maxW)) > 1.0f) {
+        self.cachedHeightWidth = maxW;
+        for (CM6LyricLine *item in self.lines) item.cachedHeight = 0.0f;
+    }
+    UIFont *font = self.lyricFont;
+    CGSize bound = CGSizeMake(maxW, 130.0f);
+    for (CM6LyricLine *ln in self.lines) {
+        if (ln.cachedHeight <= 1.0f) {
+            CGSize sz = [ln.text sizeWithFont:font constrainedToSize:bound lineBreakMode:NSLineBreakByWordWrapping];
+            ln.cachedHeight = MAX(30.0f, ceilf((float)sz.height) + 14.0f);
+        }
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self updatePlaybackElapsed:elapsed animated:NO];
+    [self.tableView layoutIfNeeded];
+    [CATransaction commit];
 }
 
 - (void)loadLyricsAsync:(NSString *)rawLyrics mediaItem:(MPMediaItem *)mediaItem duration:(double)duration trackKey:(NSString *)trackKey title:(NSString *)title artist:(NSString *)artist {
@@ -3116,7 +3190,6 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
     if (isActive) {
         lbl.textColor = [UIColor whiteColor];
         lbl.alpha = 1.0f;
-        lbl.transform = CGAffineTransformMakeScale(1.04f, 1.04f);
     } else {
         // Restore plain text color if cell previously had word-by-word attributedText
         if (self.lines && row >= 0 && row < (NSInteger)self.lines.count) {
@@ -3127,7 +3200,6 @@ static NSArray *CM6ParseLyrics(NSString *rawText, double duration, BOOL *outIsEx
         }
         lbl.textColor = [UIColor colorWithWhite:1.0f alpha:0.92f];
         lbl.alpha = (activeRow >= 0 && row < activeRow) ? 0.34f : 0.48f;
-        lbl.transform = CGAffineTransformIdentity;
     }
 }
 
@@ -3915,7 +3987,7 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
 
         self.lyricsView = [[CM6LyricsView alloc] initWithFrame:CGRectZero];
         self.lyricsView.delegate = self;
-        self.lyricsView.alpha = 0.0f;
+        self.lyricsView.alpha = 1.0f;
         self.lyricsView.hidden = YES;
         [self addSubview:self.lyricsView];
 
@@ -4254,11 +4326,11 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
 - (void)setLyricsVisible:(BOOL)visible animated:(BOOL)animated {
     self.showingLyrics = visible;
     if (visible) {
+        self.lyricsView.alpha = 1.0f;
         self.lyricsView.hidden = NO;
         [self.lyricsTogglePill setTitleColor:[UIColor colorWithRed:0.35f green:0.76f blue:1.0f alpha:1.0f] forState:UIControlStateNormal];
         if ([self.lyricsView hasLyrics]) {
-            self.lyricsView.userScrollHoldUntil = 0.0;
-            [self.lyricsView updatePlaybackElapsed:self.lastComputedElapsed animated:NO];
+            [self.lyricsView prepareForPresentationAtElapsed:self.lastComputedElapsed];
         }
     } else {
         [self.lyricsTogglePill setTitleColor:[UIColor colorWithWhite:1.0f alpha:0.90f] forState:UIControlStateNormal];
@@ -4267,15 +4339,24 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
         [self ensureTimerRunning:YES];
     }
     if (!animated) {
-        self.lyricsView.alpha = visible ? 1.0f : 0.0f;
+        self.lyricsView.dimBackdrop.alpha = visible ? 1.0f : 0.0f;
+        self.lyricsView.tableView.alpha = visible ? 1.0f : 0.0f;
         self.lyricsView.hidden = !visible;
         return;
     }
-    CM6FluidAnimate(0.20, ^{
-        self.lyricsView.alpha = visible ? 1.0f : 0.0f;
-    }, ^(BOOL finished) {
-        if (!self.showingLyrics) self.lyricsView.hidden = YES;
-    });
+    // Fade leaf subviews directly (zero offscreen GPU FBO pass on PowerVR SGX543MP2 = silky 60fps!)
+    [UIView animateWithDuration:0.16
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+                         self.lyricsView.dimBackdrop.alpha = visible ? 1.0f : 0.0f;
+                         self.lyricsView.tableView.alpha = visible ? 1.0f : 0.0f;
+                     }
+                     completion:^(BOOL finished) {
+                         if (!self.showingLyrics) {
+                             self.lyricsView.hidden = YES;
+                         }
+                     }];
 }
 
 - (void)onLyricsReady:(NSNotification *)note {
@@ -5692,7 +5773,32 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
 
 @end
 
-@interface CM6SongsOverlayView : UIView <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate>
+static UITableView *CM6FindStockTableViewInView(UIView *root);
+
+static MPMediaPlaylist *CM6FindPlaylistByPersistentID(NSNumber *pid) {
+    if (!pid) return nil;
+    @try {
+        MPMediaQuery *pq = [MPMediaQuery playlistsQuery];
+        NSArray *cols = [pq collections];
+        for (MPMediaPlaylist *pl in cols) {
+            if (![pl isKindOfClass:[MPMediaPlaylist class]]) continue;
+            id pObj = [pl valueForProperty:MPMediaPlaylistPropertyPersistentID];
+            if (pObj && [pObj isEqual:pid]) {
+                return pl;
+            }
+        }
+    } @catch (NSException *e) {
+    }
+    return nil;
+}
+
+@interface CM6PlaylistsOverlayView (CM6DeletePlaylistHelper)
+- (BOOL)deletePlaylistWithPersistentID:(NSNumber *)pid name:(NSString *)name;
+@end
+
+static char kCM6SavedRightBarBtnKey;
+
+@interface CM6SongsOverlayView : UIView <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate, UIActionSheetDelegate>
 @property (nonatomic, weak) UITableView *stockTableView;
 @property (nonatomic, strong) MPMediaPlaylist *targetPlaylist;
 @property (nonatomic, strong) UIView *playlistBannerView;
@@ -5701,6 +5807,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
 @property (nonatomic, strong) UILabel *playlistBannerSub;
 @property (nonatomic, strong) UIButton *playlistDeleteBtn;
 @property (nonatomic, assign) BOOL playlistEditable;
+@property (nonatomic, assign) BOOL suppressHideForInlineDelete;
 @property (nonatomic, strong) CM6SongsTableView *tableView;
 @property (nonatomic, strong) UISearchBar *searchBar;
 @property (nonatomic, strong) UILabel *footerCountLabel;
@@ -5722,6 +5829,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
 - (void)refreshNowPlayingHighlight;
 - (void)triggerShuffleAll;
 - (BOOL)playSongByPIDKey:(NSString *)pidKey;
+- (void)setInlineEditMode:(BOOL)editing;
 @end
 
 @implementation CM6SongsOverlayView
@@ -5899,6 +6007,9 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
         }
         BOOL isEditable = [self detectPlaylistEditable:playlist];
         self.playlistEditable = isEditable;
+        if (!isEditable && self.tableView.isEditing) {
+            [self setInlineEditMode:NO];
+        }
         self.playlistDeleteBtn.hidden = !isEditable;
         CGFloat bw = MAX(320.0f, self.playlistBannerView.bounds.size.width);
         CGFloat textRight = isEditable ? (bw - 68.0f) : (bw - 12.0f);
@@ -5920,6 +6031,9 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
             if (subtitle) ss.playlistBannerSub.text = subtitle;
         }];
     } else {
+        if (self.tableView.isEditing) {
+            [self setInlineEditMode:NO];
+        }
         self.playlistEditable = NO;
         self.tableView.tableHeaderView = nil;
     }
@@ -5968,21 +6082,192 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     return NO;
 }
 
-- (void)onPlaylistDeleteTapped {
-    UITableView *stv = self.stockTableView;
-    if (!stv) return;
-    @try {
-        [stv setContentOffset:CGPointZero animated:NO];
-        [stv layoutIfNeeded];
-    } @catch (NSException *e) {}
+- (void)setInlineEditMode:(BOOL)editing {
+    if (self.tableView.isEditing != editing) {
+        [self.tableView setEditing:editing animated:YES];
+    }
+    BOOL vi = CM6IsVietnamese();
+    if (editing) {
+        [self.playlistDeleteBtn setTitle:(vi ? @"Xong" : @"Done") forState:UIControlStateNormal];
+        [self.playlistDeleteBtn setTitleColor:CM6ThemeActiveBlueColor() forState:UIControlStateNormal];
+    } else {
+        [self.playlistDeleteBtn setTitle:(vi ? @"X\u00f3a" : @"Delete") forState:UIControlStateNormal];
+        [self.playlistDeleteBtn setTitleColor:CM6ThemeTitleColor() forState:UIControlStateNormal];
+    }
+    // Re-align visible cells smoothly for editing indentation
+    NSArray *vis = [self.tableView indexPathsForVisibleRows];
+    for (NSIndexPath *ip in vis) {
+        UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+        if (!cell || ![cell.reuseIdentifier isEqualToString:@"CM6SongRowCell"]) continue;
+        CM6SongEntry *entry = [self entryForIndexPath:ip];
+        [self updateActiveStyleOnCell:cell isPlaying:(entry && self.currentPlayingPID.length > 0 && [entry.pidKey isEqualToString:self.currentPlayingPID])];
+    }
+}
 
-    NSArray *delNames = [NSArray arrayWithObjects:@"X\u00f3a", @"Delete", nil];
-    UIButton *stockDelBtn = [self findStockButtonInView:stv matchingExact:delNames];
-    if (stockDelBtn && CM6FireControlDirectly(stockDelBtn)) {
+- (void)onPlaylistDeleteTapped {
+    if (!self.targetPlaylist) return;
+    if (self.tableView.isEditing) {
+        [self setInlineEditMode:NO];
         return;
     }
-    // Fallback: reveal stock table so user can tap stock Clear/Delete button directly
-    self.hidden = YES;
+
+    BOOL vi = CM6IsVietnamese();
+    id nameObj = [self.targetPlaylist valueForProperty:MPMediaPlaylistPropertyName];
+    NSString *plName = ([nameObj isKindOfClass:[NSString class]] && [(NSString *)nameObj length] > 0)
+        ? (NSString *)nameObj
+        : (vi ? @"Danh s\u00e1ch ph\u00e1t" : @"Playlist");
+
+    NSString *title = vi
+        ? [NSString stringWithFormat:@"T\u00f9y ch\u1ecdn \"%@\"", plName]
+        : [NSString stringWithFormat:@"\"%@\" Options", plName];
+    NSString *delPlaylistTitle = vi ? @"X\u00f3a danh s\u00e1ch" : @"Delete Playlist";
+    NSString *delSongsTitle = vi ? @"X\u00f3a b\u00e0i h\u00e1t" : @"Remove Songs";
+    NSString *editPlaylistTitle = vi ? @"Ch\u1ec9nh s\u1eeda danh s\u00e1ch" : @"Edit Playlist";
+    NSString *cancelTitle = vi ? @"H\u1ee7y" : @"Cancel";
+
+    UIActionSheet *sheet = [[UIActionSheet alloc] initWithTitle:title
+                                                       delegate:self
+                                              cancelButtonTitle:nil
+                                         destructiveButtonTitle:delPlaylistTitle
+                                              otherButtonTitles:delSongsTitle, editPlaylistTitle, nil];
+    sheet.cancelButtonIndex = [sheet addButtonWithTitle:cancelTitle];
+
+    UITabBarController *tbc = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
+    if (tbc && tbc.tabBar) {
+        [sheet showFromTabBar:tbc.tabBar];
+    } else {
+        [sheet showInView:self];
+    }
+}
+
+- (void)onTempNativeEditDoneTapped:(id)sender {
+    UITableView *stv = self.stockTableView;
+    UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
+    if (vc) {
+        UIBarButtonItem *origRight = objc_getAssociatedObject(vc, &kCM6SavedRightBarBtnKey);
+        if (origRight) {
+            vc.navigationItem.rightBarButtonItem = origRight;
+            objc_setAssociatedObject(vc, &kCM6SavedRightBarBtnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [vc setEditing:NO animated:YES];
+    }
+}
+
+- (void)triggerNativePlaylistEditMode {
+    UITableView *stv = self.stockTableView;
+    UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
+    if (!stv || !vc) {
+        [self setInlineEditMode:YES];
+        return;
+    }
+
+    // 1. Try native stock Edit button first
+    NSArray *editNames = [NSArray arrayWithObjects:@"S\u1eeda", @"Edit", nil];
+    UIButton *stockEditBtn = [self findStockButtonInView:stv matchingExact:editNames];
+    BOOL invoked = NO;
+    if (stockEditBtn && CM6FireControlDirectly(stockEditBtn)) {
+        invoked = YES;
+    }
+
+    // 2. Directly activate native UIViewController editing mode (+ add songs, - remove, reorder)
+    if (!invoked || !vc.isEditing) {
+        @try {
+            [vc setEditing:YES animated:YES];
+        } @catch (NSException *e) {}
+    }
+
+    // 3. Verify after 0.14s: NEVER leave user stuck on a blank stock screen!
+    __weak CM6SongsOverlayView *weakSelf = self;
+    __weak UIViewController *weakVC = vc;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CM6SongsOverlayView *ss = weakSelf;
+        UIViewController *svc = weakVC;
+        if (!ss || !svc) return;
+        UITableView *curStv = ss.stockTableView;
+        BOOL nativeActive = (svc.isEditing || (curStv && curStv.isEditing) || svc.presentedViewController != nil);
+        if (nativeActive) {
+            // Ensure user ALWAYS has a visible Done ("Xong") button to return cleanly from native edit mode
+            UIBarButtonItem *rb = svc.navigationItem.rightBarButtonItem;
+            NSString *rt = rb ? rb.title : nil;
+            BOOL looksLikeDone = (rb && (rb.style == UIBarButtonItemStyleDone ||
+                                         (rt && ([rt caseInsensitiveCompare:@"Xong"] == NSOrderedSame ||
+                                                 [rt caseInsensitiveCompare:@"Done"] == NSOrderedSame))));
+            if (!looksLikeDone) {
+                if (rb) {
+                    objc_setAssociatedObject(svc, &kCM6SavedRightBarBtnKey, rb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                UIBarButtonItem *doneBtn = [[UIBarButtonItem alloc] initWithTitle:(CM6IsVietnamese() ? @"Xong" : @"Done")
+                                                                            style:UIBarButtonItemStyleDone
+                                                                           target:ss
+                                                                           action:@selector(onTempNativeEditDoneTapped:)];
+                svc.navigationItem.rightBarButtonItem = doneBtn;
+            }
+        } else {
+            // Native edit didn't engage -> keep our overlay visible & enter smooth inline editing!
+            ss.hidden = NO;
+            [ss setInlineEditMode:YES];
+        }
+    });
+}
+
+- (void)performDeleteCurrentPlaylist {
+    if (!self.targetPlaylist) return;
+    UITableView *stv = self.stockTableView;
+    UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
+    UINavigationController *nav = vc ? vc.navigationController : nil;
+
+    NSNumber *pid = [self.targetPlaylist valueForProperty:MPMediaPlaylistPropertyPersistentID];
+    id nameObj = [self.targetPlaylist valueForProperty:MPMediaPlaylistPropertyName];
+    NSString *plName = [nameObj isKindOfClass:[NSString class]] ? (NSString *)nameObj : @"";
+
+    // 1. Primary native iOS 6 path: invoke parent "DS bai hat" IUPlaylistsDataSource commitEditingStyle:Delete!
+    BOOL deleted = NO;
+    if (nav && nav.viewControllers.count >= 2) {
+        UIViewController *rootVC = [nav.viewControllers objectAtIndex:0];
+        UITableView *plStv = rootVC ? CM6FindStockTableViewInView(rootVC.view) : nil;
+        CM6PlaylistsOverlayView *plOv = plStv ? objc_getAssociatedObject(plStv, &kCM6PlaylistsOverlayKey) : nil;
+        if (plOv && [plOv deletePlaylistWithPersistentID:pid name:plName]) {
+            deleted = YES;
+        }
+    }
+
+    // 2. Secondary path: check stock Delete button inside stv if present
+    if (!deleted && stv) {
+        NSArray *delNames = [NSArray arrayWithObjects:@"X\u00f3a", @"Delete", nil];
+        UIButton *stockDelBtn = [self findStockButtonInView:stv matchingExact:delNames];
+        if (stockDelBtn && CM6FireControlDirectly(stockDelBtn)) {
+            deleted = YES;
+        }
+    }
+
+    if (deleted) {
+        [[CM6MediaCache sharedCache].playlistMosaicCache removeAllObjects];
+        [[CM6MediaCache sharedCache].playlistSubtitleCache removeAllObjects];
+        [[CM6MediaCache sharedCache].playlistCountCache removeAllObjects];
+        if (nav && nav.viewControllers.count > 1) {
+            [nav popViewControllerAnimated:YES];
+        }
+    }
+}
+
+#pragma mark - UIActionSheetDelegate (Playlist Options)
+
+- (void)actionSheet:(UIActionSheet *)actionSheet clickedButtonAtIndex:(NSInteger)buttonIndex {
+    if (buttonIndex == actionSheet.cancelButtonIndex) return;
+    if (buttonIndex == actionSheet.destructiveButtonIndex) {
+        // "Xoa danh sach" (Delete Playlist)
+        [self performDeleteCurrentPlaylist];
+        return;
+    }
+    NSInteger offset = (actionSheet.destructiveButtonIndex >= 0) ? 1 : 0;
+    NSInteger choice = buttonIndex - offset;
+    if (choice == 0) {
+        // "Xoa bai hat" (Remove Songs inline with album art intact!)
+        [self setInlineEditMode:YES];
+    } else if (choice == 1) {
+        // "Chinh sua danh sach" (Native Edit Playlist: add songs / reorder)
+        [self triggerNativePlaylistEditMode];
+    }
 }
 
 - (void)reloadSongsIfNeeded:(BOOL)force {
@@ -6291,8 +6576,9 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     UILabel *sLbl = (UILabel *)[cell.contentView viewWithTag:813];
     UIImageView *spk = (UIImageView *)[cell.contentView viewWithTag:814];
 
-    CGFloat w = MAX(280.0f, self.tableView.bounds.size.width);
-    BOOL hasIndexBar = (!self.isSearching && !self.isSearchEditing && self.sectionIndexTitles && self.sectionIndexTitles.count >= 2);
+    CGFloat tableW = MAX(280.0f, self.tableView.bounds.size.width);
+    CGFloat w = self.tableView.isEditing ? MAX(220.0f, tableW - 38.0f) : tableW;
+    BOOL hasIndexBar = (!self.isSearching && !self.isSearchEditing && !self.tableView.isEditing && self.sectionIndexTitles && self.sectionIndexTitles.count >= 2);
     CGFloat indexReserve = hasIndexBar ? 20.0f : 10.0f;
     CGFloat spkX = w - indexReserve - 15.0f;
     CGFloat textX = 55.0f;
@@ -6608,21 +6894,61 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     return CM6IsVietnamese() ? @"X\u00f3a" : @"Delete";
 }
 
+- (BOOL)tableView:(UITableView *)tableView shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+    return (!self.isSearching && indexPath.section != 0);
+}
+
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!self.targetPlaylist || !self.playlistEditable || self.isSearching || indexPath.section == 0) {
+        return UITableViewCellEditingStyleNone;
+    }
+    return UITableViewCellEditingStyleDelete;
+}
+
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (editingStyle != UITableViewCellEditingStyleDelete || !self.targetPlaylist) return;
     UITableView *stv = self.stockTableView;
     CM6SongEntry *entry = [self entryForIndexPath:indexPath];
     NSIndexPath *stockIP = [self stockIndexPathForSongEntry:entry];
+    NSNumber *plPID = [self.targetPlaylist valueForProperty:MPMediaPlaylistPropertyPersistentID];
     if (stv && stockIP && stv.dataSource && [stv.dataSource respondsToSelector:@selector(tableView:commitEditingStyle:forRowAtIndexPath:)]) {
+        NSInteger beforeRows = [stv numberOfRowsInSection:stockIP.section];
         @try {
             [stv.dataSource tableView:stv commitEditingStyle:UITableViewCellEditingStyleDelete forRowAtIndexPath:stockIP];
         } @catch (NSException *e) {}
+
+        // Some iOS 6 playlist dataSources require controller editing=YES to persist row deletion
+        if ([stv numberOfRowsInSection:stockIP.section] == beforeRows) {
+            UIViewController *vc = CM6FindViewControllerForView(stv);
+            if (vc && !vc.isEditing) {
+                self.suppressHideForInlineDelete = YES;
+                @try {
+                    [vc setEditing:YES animated:NO];
+                    [stv.dataSource tableView:stv commitEditingStyle:UITableViewCellEditingStyleDelete forRowAtIndexPath:stockIP];
+                    [vc setEditing:NO animated:NO];
+                } @catch (NSException *e) {}
+                self.suppressHideForInlineDelete = NO;
+            }
+        }
+
+        [[CM6MediaCache sharedCache].playlistMosaicCache removeAllObjects];
+        [[CM6MediaCache sharedCache].playlistSubtitleCache removeAllObjects];
+        [[CM6MediaCache sharedCache].playlistCountCache removeAllObjects];
+
         __weak CM6SongsOverlayView *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             CM6SongsOverlayView *ss = weakSelf;
-            if (ss) {
-                [ss reloadSongsIfNeeded:YES];
-                if (ss.targetPlaylist) [ss configureForPlaylist:ss.targetPlaylist];
+            if (!ss) return;
+            MPMediaPlaylist *fresh = plPID ? CM6FindPlaylistByPersistentID(plPID) : nil;
+            if (fresh) {
+                ss.targetPlaylist = fresh;
+                [ss configureForPlaylist:fresh];
+            } else if (ss.targetPlaylist) {
+                [ss configureForPlaylist:ss.targetPlaylist];
+            }
+            [ss reloadSongsIfNeeded:YES];
+            if (ss.targetPlaylist && ss.targetPlaylist.items.count == 0 && ss.tableView.isEditing) {
+                [ss setInlineEditMode:NO];
             }
         });
     }
@@ -7351,6 +7677,62 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath *)indexPath {
     return CM6IsVietnamese() ? @"X\u00f3a" : @"Delete";
+}
+
+- (BOOL)deletePlaylistWithPersistentID:(NSNumber *)pid name:(NSString *)name {
+    UITableView *stv = self.stockTableView;
+    if (!stv || !stv.dataSource || ![stv.dataSource respondsToSelector:@selector(tableView:commitEditingStyle:forRowAtIndexPath:)]) {
+        return NO;
+    }
+    NSUInteger targetIdx = NSNotFound;
+    if (self.playlists) {
+        for (NSUInteger i = 0; i < self.playlists.count; i++) {
+            MPMediaPlaylist *pl = [self.playlists objectAtIndex:i];
+            if (pid) {
+                id pObj = [pl valueForProperty:MPMediaPlaylistPropertyPersistentID];
+                if (pObj && [pObj isEqual:pid]) {
+                    targetIdx = i;
+                    break;
+                }
+            }
+        }
+        if (targetIdx == NSNotFound && name.length > 0) {
+            for (NSUInteger i = 0; i < self.playlists.count; i++) {
+                MPMediaPlaylist *pl = [self.playlists objectAtIndex:i];
+                id nObj = [pl valueForProperty:MPMediaPlaylistPropertyName];
+                if ([nObj isKindOfClass:[NSString class]] && [(NSString *)nObj caseInsensitiveCompare:name] == NSOrderedSame) {
+                    targetIdx = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (targetIdx == NSNotFound) return NO;
+    NSIndexPath *stockIP = [self stockIndexPathForPlaylistIndex:targetIdx];
+    if (!stockIP) return NO;
+
+    NSInteger beforeRows = [stv numberOfRowsInSection:stockIP.section];
+    @try {
+        [stv.dataSource tableView:stv commitEditingStyle:UITableViewCellEditingStyleDelete forRowAtIndexPath:stockIP];
+    } @catch (NSException *e) {
+        return NO;
+    }
+    if ([stv numberOfRowsInSection:stockIP.section] == beforeRows) {
+        UIViewController *plVC = CM6FindViewControllerForView(stv);
+        if (plVC && !plVC.isEditing) {
+            @try {
+                [plVC setEditing:YES animated:NO];
+                [stv.dataSource tableView:stv commitEditingStyle:UITableViewCellEditingStyleDelete forRowAtIndexPath:stockIP];
+                [plVC setEditing:NO animated:NO];
+            } @catch (NSException *e) {}
+        }
+    }
+    __weak CM6PlaylistsOverlayView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CM6PlaylistsOverlayView *ss = weakSelf;
+        if (ss) [ss reloadPlaylistsIfNeeded:YES];
+    });
+    return YES;
 }
 
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -9345,6 +9727,15 @@ static UIView *CM6BuildDarkSectionHeader(CGFloat width, NSString *title) {
 @implementation CM6NPInfoRow
 @end
 
+static UIImage *CM6NPActivePlayIconImage(void) {
+    static UIImage *img = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        img = CM6PlayIconImage([UIColor colorWithRed:0.35f green:0.72f blue:1.0f alpha:1.0f], CGSizeMake(11.0f, 12.0f));
+    });
+    return img;
+}
+
 @interface CM6NowPlayingInfoOverlayView : UIView <UITableViewDataSource, UITableViewDelegate, UIActionSheetDelegate>
 @property (nonatomic, weak) UIViewController *ownerController;
 @property (nonatomic, weak) UITableView *stockTableView;
@@ -9360,6 +9751,9 @@ static UIView *CM6BuildDarkSectionHeader(CGFloat width, NSString *title) {
 @property (nonatomic, strong) NSArray *relatedTracks;
 @property (nonatomic, copy) NSString *relatedSectionTitle;
 @property (nonatomic, assign) BOOL relatedIsAlbumMode;
+@property (nonatomic, strong) NSNumber *relatedAlbumPID;
+@property (nonatomic, strong) NSNumber *relatedArtistPID;
+@property (nonatomic, assign) BOOL preserveScrollOnNextRefresh;
 @property (nonatomic, copy) NSString *activePIDKey;
 @property (nonatomic, assign) NSUInteger loadGeneration;
 - (void)refreshTrackInfo;
@@ -9575,7 +9969,14 @@ static UIView *CM6BuildDarkSectionHeader(CGFloat width, NSString *title) {
         }
     }
 
+    BOOL trackChanged = (pidKey.length > 0 && ![pidKey isEqualToString:self.activePIDKey]);
     self.activePIDKey = pidKey;
+    self.relatedAlbumPID = albumPID;
+    self.relatedArtistPID = artistPID;
+    if (trackChanged && !self.preserveScrollOnNextRefresh) {
+        [self.tableView setContentOffset:CGPointZero animated:NO];
+    }
+    self.preserveScrollOnNextRefresh = NO;
 
     BOOL vi = CM6IsVietnamese();
     self.heroTitleLbl.text = (title.length > 0) ? title : (vi ? @"Kh\u00f4ng c\u00f3 b\u00e0i h\u00e1t" : @"Not Playing");
@@ -9837,12 +10238,140 @@ static UIView *CM6BuildDarkSectionHeader(CGFloat width, NSString *title) {
     }
 }
 
+- (void)fallbackPlayRelatedViaSongsTab:(CM6NPRelatedTrack *)rt {
+    if (!rt || rt.pidKey.length == 0) return;
+    UINavigationController *myNav = self.ownerController ? self.ownerController.navigationController : nil;
+
+    // 4A. Use already-attached root Songs overlay if on a different tab
+    CM6SongsOverlayView *songsOv = gCM6RootSongsOverlay;
+    if (songsOv) {
+        UIViewController *songsVC = CM6FindViewControllerForView(songsOv);
+        UINavigationController *songsNav = songsVC ? songsVC.navigationController : nil;
+        if (!myNav || !songsNav || myNav != songsNav) {
+            if ([songsOv playSongByPIDKey:rt.pidKey]) {
+                if (songsNav) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        if (songsNav.viewControllers.count > 1) {
+                            [songsNav popToRootViewControllerAnimated:NO];
+                        }
+                    });
+                }
+                return;
+            }
+        }
+    }
+
+    // 4B. Even if user never visited "Bai hat" tab yet, silently locate the Songs tab UITableView & select the exact track!
+    UITabBarController *tbc = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
+    if (!tbc || !tbc.viewControllers) return;
+    UINavigationController *songsNav = nil;
+    for (UIViewController *vc in tbc.viewControllers) {
+        NSString *t = vc.tabBarItem.title;
+        if (t.length == 0) t = vc.title;
+        if (t.length > 0 &&
+            ([t caseInsensitiveCompare:@"B\u00e0i h\u00e1t"] == NSOrderedSame ||
+             [t caseInsensitiveCompare:@"Songs"] == NSOrderedSame)) {
+            if ([vc isKindOfClass:[UINavigationController class]]) {
+                songsNav = (UINavigationController *)vc;
+            }
+            break;
+        }
+    }
+    if (!songsNav || songsNav == myNav || songsNav.viewControllers.count == 0) return;
+
+    UIViewController *rootVC = [songsNav.viewControllers objectAtIndex:0];
+    UIView *sv = rootVC.view;
+    if (!sv) return;
+    UITableView *songsStv = CM6FindStockTableViewInView(sv);
+    if (!songsStv || !songsStv.delegate || ![songsStv.delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+        return;
+    }
+    if ([songsStv numberOfSections] == 0) {
+        @try {
+            [rootVC viewWillAppear:NO];
+            [songsStv reloadData];
+            [songsStv layoutIfNeeded];
+        } @catch (NSException *e) {}
+    }
+
+    NSString *secTitle = nil;
+    NSUInteger secRow = 0;
+    NSUInteger origIdx = NSNotFound;
+    @try {
+        MPMediaQuery *sq = [MPMediaQuery songsQuery];
+        NSArray *items = [sq items];
+        NSArray *qSecs = [sq itemSections];
+        NSUInteger total = items ? items.count : 0;
+        for (NSUInteger i = 0; i < total; i++) {
+            MPMediaItem *it = [items objectAtIndex:i];
+            id pObj = [it valueForProperty:MPMediaItemPropertyPersistentID];
+            NSString *k = pObj ? [NSString stringWithFormat:@"%@", pObj] : @"";
+            if ([k isEqualToString:rt.pidKey]) {
+                origIdx = i;
+                break;
+            }
+        }
+        if (origIdx != NSNotFound && qSecs) {
+            for (MPMediaQuerySection *qs in qSecs) {
+                if (origIdx >= qs.range.location && origIdx < qs.range.location + qs.range.length) {
+                    secTitle = (qs.title.length > 0) ? qs.title : @"#";
+                    secRow = origIdx - qs.range.location;
+                    break;
+                }
+            }
+        }
+    } @catch (NSException *e) {}
+    if (origIdx == NSNotFound) return;
+
+    NSInteger tvSecs = [songsStv numberOfSections];
+    if (tvSecs <= 0) return;
+    NSString *hdr0 = CM6TableHeaderTitleForSection(songsStv, 0);
+    BOOL hasShuffle = (tvSecs > 1 && hdr0.length == 0 && [songsStv numberOfRowsInSection:0] <= 2);
+    NSInteger startSec = hasShuffle ? 1 : 0;
+
+    NSIndexPath *targetIP = nil;
+    if (secTitle.length > 0) {
+        for (NSInteger s = startSec; s < tvSecs; s++) {
+            NSString *hdr = CM6TableHeaderTitleForSection(songsStv, s);
+            if (hdr.length > 0 && [hdr caseInsensitiveCompare:secTitle] == NSOrderedSame) {
+                if ((NSInteger)secRow < [songsStv numberOfRowsInSection:s]) {
+                    targetIP = [NSIndexPath indexPathForRow:(NSInteger)secRow inSection:s];
+                }
+                break;
+            }
+        }
+    }
+    if (!targetIP) {
+        NSUInteger acc = 0;
+        for (NSInteger s = startSec; s < tvSecs; s++) {
+            NSInteger rows = [songsStv numberOfRowsInSection:s];
+            if (origIdx >= acc && origIdx < acc + (NSUInteger)rows) {
+                targetIP = [NSIndexPath indexPathForRow:(NSInteger)(origIdx - acc) inSection:s];
+                break;
+            }
+            acc += (NSUInteger)rows;
+        }
+    }
+    if (targetIP) {
+        @try {
+            [songsStv.delegate tableView:songsStv didSelectRowAtIndexPath:targetIP];
+        } @catch (NSException *e) {}
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (songsNav.viewControllers.count > 1) {
+                [songsNav popToRootViewControllerAnimated:NO];
+            }
+        });
+    }
+}
+
 - (void)playRelatedTrack:(CM6NPRelatedTrack *)rt atRow:(NSInteger)row {
     if (!rt) return;
     if (rt.pidKey.length > 0 && [rt.pidKey isEqualToString:self.activePIDKey]) {
         CM6PlayerTogglePlayPause();
         return;
     }
+
+    self.preserveScrollOnNextRefresh = YES;
 
     // 1. Native stock album tracklist tap (zero navigation push!)
     UITableView *stv = self.stockTableView;
@@ -9869,6 +10398,7 @@ static UIView *CM6BuildDarkSectionHeader(CGFloat width, NSString *title) {
                 if (targetIdx != NSNotFound && curIdx != NSNotFound && targetIdx != curIdx) {
                     int delta = (int)((NSInteger)targetIdx - (NSInteger)curIdx);
                     CM6PlayerSkipBy(delta);
+                    if (!CM6PlayerIsPlaying()) CM6PlayerTogglePlayPause();
                     return;
                 }
             }
@@ -9876,17 +10406,73 @@ static UIView *CM6BuildDarkSectionHeader(CGFloat width, NSString *title) {
         }
     }
 
-    // 3. Fallback via root Songs overlay (only when safe to avoid double-push on same nav stack)
-    CM6SongsOverlayView *songsOv = gCM6RootSongsOverlay;
-    if (songsOv && rt.pidKey.length > 0) {
-        UINavigationController *myNav = self.ownerController ? self.ownerController.navigationController : nil;
-        UIViewController *songsVC = CM6FindViewControllerForView(songsOv);
-        UINavigationController *songsNav = songsVC ? songsVC.navigationController : nil;
-        if (!myNav || !songsNav || myNav != songsNav) {
-            if ([songsOv playSongByPIDKey:rt.pidKey]) {
-                return;
+    // 3. Direct in-process MPMediaQueryQueueFeeder swap on active MPAVController!
+    BOOL attemptedFeederReload = NO;
+    if (p && rt.item && [p respondsToSelector:@selector(feeder)] &&
+        [p respondsToSelector:@selector(reloadFeederWithStartQueueIndex:)]) {
+        Method relMethod = class_getInstanceMethod([p class], @selector(reloadFeederWithStartQueueIndex:));
+        if (relMethod != NULL && method_getNumberOfArguments(relMethod) == 3) {
+            @try {
+                id feeder = [p feeder];
+                if (feeder && [feeder respondsToSelector:@selector(setQuery:)]) {
+                    MPMediaQuery *targetQ = nil;
+                    if (self.relatedIsAlbumMode && self.relatedAlbumPID) {
+                        targetQ = [MPMediaQuery songsQuery];
+                        [targetQ addFilterPredicate:[MPMediaPropertyPredicate predicateWithValue:self.relatedAlbumPID
+                                                                                     forProperty:MPMediaItemPropertyAlbumPersistentID]];
+                    } else if (self.relatedArtistPID) {
+                        targetQ = [MPMediaQuery songsQuery];
+                        [targetQ addFilterPredicate:[MPMediaPropertyPredicate predicateWithValue:self.relatedArtistPID
+                                                                                     forProperty:MPMediaItemPropertyArtistPersistentID]];
+                    }
+                    if (targetQ) {
+                        NSArray *qItems = [targetQ items];
+                        NSUInteger qIdx = NSNotFound;
+                        for (NSUInteger i = 0; i < qItems.count; i++) {
+                            MPMediaItem *it = [qItems objectAtIndex:i];
+                            id ipid = [it valueForProperty:MPMediaItemPropertyPersistentID];
+                            NSString *k = ipid ? [NSString stringWithFormat:@"%@", ipid] : @"";
+                            if ([k isEqualToString:rt.pidKey]) {
+                                qIdx = i;
+                                break;
+                            }
+                        }
+                        if (qIdx != NSNotFound) {
+                            [feeder setQuery:targetQ];
+                            [p reloadFeederWithStartQueueIndex:(unsigned int)qIdx];
+                            if (!CM6PlayerIsPlaying()) [p play];
+                            attemptedFeederReload = YES;
+                        }
+                    }
+                }
+            } @catch (NSException *e) {
             }
         }
+    }
+
+    // 4. Verified fallback via Songs tab (guaranteed even when started from Playlist without ever opening Songs tab!)
+    if (!attemptedFeederReload) {
+        [self fallbackPlayRelatedViaSongsTab:rt];
+    } else {
+        __weak CM6NowPlayingInfoOverlayView *weakSelf = self;
+        NSString *wantPID = [rt.pidKey copy];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CM6NowPlayingInfoOverlayView *ss = weakSelf;
+            if (!ss) return;
+            MPMediaItem *curMI = nil;
+            CM6ReadCurrentTrackInfo(NULL, NULL, NULL, NULL, NULL, &curMI);
+            NSString *curPID = @"";
+            if (curMI) {
+                id cp = [curMI valueForProperty:MPMediaItemPropertyPersistentID];
+                if (cp) curPID = [NSString stringWithFormat:@"%@", cp];
+            }
+            if (![curPID isEqualToString:wantPID]) {
+                [ss fallbackPlayRelatedViaSongsTab:rt];
+            } else {
+                ss.preserveScrollOnNextRefresh = YES;
+                [ss refreshTrackInfo];
+            }
+        });
     }
 }
 
@@ -10004,6 +10590,12 @@ static UIView *CM6BuildDarkSectionHeader(CGFloat width, NSString *title) {
         idxLbl.textAlignment = NSTextAlignmentCenter;
         [cell.contentView addSubview:idxLbl];
 
+        UIImageView *playIco = [[UIImageView alloc] initWithImage:CM6NPActivePlayIconImage()];
+        playIco.tag = 925;
+        playIco.contentMode = UIViewContentModeCenter;
+        playIco.hidden = YES;
+        [cell.contentView addSubview:playIco];
+
         UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(40.0f, 5.0f, w - 98.0f, 18.0f)];
         tLbl.tag = 922;
         tLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -10038,18 +10630,22 @@ static UIView *CM6BuildDarkSectionHeader(CGFloat width, NSString *title) {
     CGFloat rowH = self.relatedIsAlbumMode ? 38.0f : 44.0f;
 
     UILabel *idxLbl = (UILabel *)[cell.contentView viewWithTag:921];
+    UIImageView *playIco = (UIImageView *)[cell.contentView viewWithTag:925];
     UILabel *tLbl = (UILabel *)[cell.contentView viewWithTag:922];
     UILabel *sLbl = (UILabel *)[cell.contentView viewWithTag:923];
     UILabel *dLbl = (UILabel *)[cell.contentView viewWithTag:924];
 
     idxLbl.frame = CGRectMake(10.0f, 0.0f, 26.0f, rowH);
+    playIco.frame = CGRectMake(10.0f, 0.0f, 26.0f, rowH);
     dLbl.frame = CGRectMake(w - 54.0f, 0.0f, 42.0f, rowH);
 
     if (isActive) {
-        idxLbl.text = @"\u25B6";
-        idxLbl.textColor = [UIColor colorWithRed:0.35f green:0.72f blue:1.0f alpha:1.0f];
+        idxLbl.hidden = YES;
+        playIco.hidden = NO;
         tLbl.textColor = [UIColor colorWithRed:0.35f green:0.72f blue:1.0f alpha:1.0f];
     } else {
+        idxLbl.hidden = NO;
+        playIco.hidden = YES;
         idxLbl.text = rt ? [NSString stringWithFormat:@"%lu.", (unsigned long)rt.trackNumber] : @"";
         idxLbl.textColor = [UIColor colorWithRed:0.56f green:0.60f blue:0.67f alpha:1.0f];
         tLbl.textColor = [UIColor colorWithRed:0.93f green:0.95f blue:0.98f alpha:1.0f];
@@ -10766,17 +11362,32 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
 - (void)setEditing:(BOOL)editing animated:(BOOL)animated {
     %orig;
     if (!editing) {
+        UIBarButtonItem *origRight = objc_getAssociatedObject(self, &kCM6SavedRightBarBtnKey);
+        if (origRight) {
+            self.navigationItem.rightBarButtonItem = origRight;
+            objc_setAssociatedObject(self, &kCM6SavedRightBarBtnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         __weak UIViewController *weakVC = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             UIViewController *svc = weakVC;
             if (!svc || !svc.view) return;
-            CM6AttachSongsOverlayForController(svc);
             UITableView *stv = CM6FindStockTableViewInView(svc.view);
             if (stv) {
                 CM6SongsOverlayView *sgOv = objc_getAssociatedObject(stv, &kCM6SongsOverlayKey);
+                if (sgOv && sgOv.suppressHideForInlineDelete) return;
+            }
+            CM6AttachSongsOverlayForController(svc);
+            if (stv) {
+                CM6SongsOverlayView *sgOv = objc_getAssociatedObject(stv, &kCM6SongsOverlayKey);
                 if (sgOv && sgOv.targetPlaylist) {
-                    [sgOv reloadSongsIfNeeded:YES];
+                    NSNumber *pid = [sgOv.targetPlaylist valueForProperty:MPMediaPlaylistPropertyPersistentID];
+                    MPMediaPlaylist *fresh = pid ? CM6FindPlaylistByPersistentID(pid) : nil;
+                    [[CM6MediaCache sharedCache].playlistMosaicCache removeAllObjects];
+                    [[CM6MediaCache sharedCache].playlistSubtitleCache removeAllObjects];
+                    [[CM6MediaCache sharedCache].playlistCountCache removeAllObjects];
+                    if (fresh) sgOv.targetPlaylist = fresh;
                     [sgOv configureForPlaylist:sgOv.targetPlaylist];
+                    [sgOv reloadSongsIfNeeded:YES];
                 }
             }
         });
@@ -10784,7 +11395,7 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
         UITableView *stv = CM6FindStockTableViewInView(self.view);
         if (stv) {
             CM6SongsOverlayView *sgOv = objc_getAssociatedObject(stv, &kCM6SongsOverlayKey);
-            if (sgOv) sgOv.hidden = YES;
+            if (sgOv && !sgOv.suppressHideForInlineDelete) sgOv.hidden = YES;
         }
     }
 }
