@@ -1,8 +1,8 @@
 Package: com.solidglass.classicmusic6
 Name: ClassicMusic6
-Version: 2.3.0
+Version: 2.4.0
 Architecture: iphoneos-arm
-Description: Ultra-smooth, cool-running stock-faithful iOS 6.1.3 Music.app enhancement for iPhone 4S (armv7): modern-classic pearl New Playlist alert (stripe-free buttons & clean text box), enhanced Add-Songs Picker with album art, Search bar & A-Z index, dual White Edit + Grey Delete playlist buttons, zero-stutter 60fps Lyrics toggle, redesigned Now Playing Info flip screen with working artist track playback & Sleep Timer shortcut, centered silver volume knob, exact Artists with circular avatars, live-updating More dashboard, and GPU marquee active song title.
+Description: Ultra-smooth, cool-running stock-faithful iOS 6.1.3 Music.app enhancement for iPhone 4S (armv7): spotless modern-classic New Playlist alert with subtle gloss buttons, universal swipe-to-delete for all playlists, 60fps press-and-hold drag song reordering inside playlists, enhanced Add-Songs Picker with album art & A-Z index, dual White Edit + Grey Delete buttons, zero-stutter 60fps Lyrics toggle, redesigned Now Playing Info flip screen with working artist track playback & Sleep Timer shortcut, centered silver volume knob, and circular Artists avatars.
 Maintainer: SolidGlass26
 Author: SolidGlass26
 Section: Tweaks
