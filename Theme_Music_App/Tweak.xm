@@ -1,19 +1,15 @@
-// ClassicMusic6 v1.9.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
+// ClassicMusic6 v1.9.1 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
 // Built on the proven v1.1.0 in-process MPAVController foundation (zero crash, zero IPC deadlock, low RAM)
 // Target: iPhone 4S (armv7, iOS 6.1.3, 320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod | ARC
 // Zero Obj-C literals | Zero Obj-C subscripting | Zero iOS 7+ APIs | Unix LF only
 //
-// v1.9.0 Key Improvements:
-//   1. Reliable "Them DS bai hat..." (Add Playlist) + Modal Song Picker Protection: materializes row 0,
-//      runs full UITableView selection + iPodUI actionRows/addPlaylist fallback, never mounts overlays
-//      or Mini Player over modal Add Songs pickers or editing tables, and auto-refreshes newly created
-//      playlists & added songs immediately.
-//   2. Clean Instant Single-Swipe Next/Prev on Now Playing: removes "Bai tiep theo"/"Bai truoc" HUD
-//      text completely and uses ignoreElapsedTime:YES (+ fallback) so swiping right ALWAYS jumps
-//      directly to the previous track in 1 swipe even mid-song.
-//   3. Balanced Right-Edge Active Speaker Icon in "Bai hat": shifts speaker icon 11pt closer to the
-//      right edge (more title room + cleaner spacing beside the A-Z # index bar) while keeping 0%-CPU
-//      GPU marquee scrolling & all v1.8.0 performance/thermal optimizations intact.
+// v1.9.1 Key Fixes:
+//   1. Fixed "Them DS bai hat..." dimming screen bug: stopped firing stockTableView.tableHeaderView
+//      (which is iOS 6's hidden UISearchBar/UISearchDisplayController!) so tapping "Them DS bai hat..."
+//      cleanly triggers row 0's native New Playlist alert & modal Add Songs picker.
+//   2. Fixed right-edge quick index bar (magnifying glass + A-Z #) scrolling off screen: anchors
+//      UITableViewIndex to self.bounds.origin.y + topPad so it stays pinned inside the visible
+//      viewport while scrolling smoothly at 60fps with zero extra redraws.
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -5525,21 +5521,25 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    // Align the right-edge A-Z # index bar cleanly between top edge (below Search bar) and Mini Player!
+    // Pin the right-edge A-Z # index bar to the visible viewport (bounds.origin.y = contentOffset.y!)
+    // cleanly between the pinned Search bar at top and Mini Player at bottom!
     CGFloat topPad = 2.0f;
     CGFloat botInset = MAX(0.0f, self.contentInset.bottom);
     CGFloat availH = self.bounds.size.height - topPad - botInset - 2.0f;
     if (availH < 80.0f) return;
 
+    CGFloat visTop = self.bounds.origin.y + topPad;
     for (UIView *sub in self.subviews) {
         NSString *cls = NSStringFromClass([sub class]);
         if (cls && [cls rangeOfString:@"TableViewIndex" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             CGRect f = sub.frame;
-            CGRect target = CGRectMake(f.origin.x, topPad, f.size.width, availH);
-            if (fabsf((float)(f.origin.y - target.origin.y)) > 0.5f ||
-                fabsf((float)(f.size.height - target.size.height)) > 0.5f) {
+            CGRect target = CGRectMake(f.origin.x, visTop, f.size.width, availH);
+            BOOL heightChanged = (fabsf((float)(f.size.height - target.size.height)) > 0.5f);
+            if (fabsf((float)(f.origin.y - target.origin.y)) > 0.5f || heightChanged) {
                 sub.frame = target;
-                [sub setNeedsDisplay];
+                if (heightChanged) {
+                    [sub setNeedsDisplay];
+                }
             }
             break;
         }
@@ -6845,12 +6845,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     UIViewController *presBefore = tbc ? tbc.presentedViewController : nil;
     UIViewController *vcPresBefore = vc ? vc.presentedViewController : nil;
 
-    // 1. Check if stockTableView.tableHeaderView contains a button/control
-    if (stv.tableHeaderView && CM6FireControlInTree(stv.tableHeaderView, NO)) {
-        return;
-    }
-
-    // 2. Materialize row 0 in stockTableView and run full UITableView selection sequence
+    // Locate row 0 ("Them DS bai hat...") — NEVER touch tableHeaderView (it is iOS 6's hidden UISearchBar!)
     NSIndexPath *addIP = nil;
     NSInteger tvSecs = [stv numberOfSections];
     for (NSInteger s = 0; s < tvSecs; s++) {
@@ -6861,13 +6856,9 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     }
     if (addIP) {
         @try {
-            [stv setContentOffset:CGPointZero animated:NO];
+            [stv scrollToRowAtIndexPath:addIP atScrollPosition:UITableViewScrollPositionTop animated:NO];
             [stv layoutIfNeeded];
         } @catch (NSException *e) {
-        }
-        UITableViewCell *row0Cell = [stv cellForRowAtIndexPath:addIP];
-        if (row0Cell && CM6FireControlInTree(row0Cell, NO)) {
-            return;
         }
         [self triggerStockRow:addIP];
     }
