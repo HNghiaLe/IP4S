@@ -1,18 +1,17 @@
-// ClassicMusic6 v1.6.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
+// ClassicMusic6 v1.7.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
 // Built on the proven v1.1.0 in-process MPAVController foundation (zero crash, zero IPC deadlock, low RAM)
 // Target: iPhone 4S (armv7, iOS 6.1.3, 320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod | ARC
 // Zero Obj-C literals | Zero Obj-C subscripting | Zero iOS 7+ APIs | Unix LF only
 //
-// v1.6.0 Key Improvements:
-//   1. Unified Classic iOS 6 Typography & Silver-Graphite Palette across all 5 tabs (DS bai hat,
-//      Nghe si, Bai hat, Playlist Detail, Them, Mini Player).
-//   2. Fixed "DS bai hat" Badge Overlap (dedicated CM6PlaylistCell layoutSubviews strictly inside
-//      contentView.bounds after accessory inset) + neutral silver-grey "+" Add Playlist icon.
-//   3. Redesigned "Nghe si" (Artists) Tab (CM6ArtistsOverlayView): silver search bar, 40x40pt
-//      circular pre-rendered artist avatars, album & song count subtitles, aligned A-Z # index.
-//   4. Redesigned "Them" (More) Tab (CM6MoreOverlayView): 4-column Library Stats Card, styled
-//      stock More rows with real counts, Shuffle All, Sleep Timer (15/30/45/60m live countdown),
-//      and Top 5 Most Played tracks with 36x36pt album art.
+// v1.7.0 Key Improvements:
+//   1. Exact Artist Tap Matching ("Nghe sy"): reads stock Music.app's live Artists/AlbumArtist
+//      MPMediaQuery AND verifies the exact artist name in stockTableView at tap time so tapping
+//      any artist (e.g. "The Chainsmokers") ALWAYS opens that exact artist (never off-by-1).
+//   2. Custom Sleep Timer Wheel (CM6CustomTimerSheetView): adds "Tuy chinh thoi gian..." option
+//      presenting a native iOS 6 UIDatePickerModeCountDownTimer wheel (hours + minutes, 1-min step).
+//   3. Now Playing Swipe Next/Prev & Classic iOS 6 Silver Volume Slider: swipe left/right on
+//      artwork (or lyrics) to skip next/previous track with smooth slide feedback while tap still
+//      toggles lyrics; replaces blue volume fill with brushed iOS 6 silver/chrome + left/right speaker icons.
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -1952,6 +1951,139 @@ static void CM6EnhanceVisibleMediaCellsInView(UIView *root);
 
 @end
 
+static UIImage *CM6VolumeSpeakerIconImage(BOOL loud) {
+    static UIImage *imgLow = nil;
+    static UIImage *imgHigh = nil;
+    if (!loud && imgLow) return imgLow;
+    if (loud && imgHigh) return imgHigh;
+
+    CGSize sz = CGSizeMake(16.0f, 14.0f);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    UIColor *col = loud
+        ? [UIColor colorWithWhite:0.88f alpha:0.95f]
+        : [UIColor colorWithWhite:0.78f alpha:0.88f];
+    [col setFill];
+    [col setStroke];
+
+    // Classic iOS 6 speaker silhouette
+    CGFloat ox = loud ? 0.5f : 3.5f;
+    CGMutablePathRef spk = CGPathCreateMutable();
+    CGPathMoveToPoint(spk, NULL, ox, 5.0f);
+    CGPathAddLineToPoint(spk, NULL, ox + 2.8f, 5.0f);
+    CGPathAddLineToPoint(spk, NULL, ox + 6.4f, 2.0f);
+    CGPathAddLineToPoint(spk, NULL, ox + 6.4f, 12.0f);
+    CGPathAddLineToPoint(spk, NULL, ox + 2.8f, 9.0f);
+    CGPathAddLineToPoint(spk, NULL, ox, 9.0f);
+    CGPathCloseSubpath(spk);
+    CGContextAddPath(ctx, spk);
+    CGContextFillPath(ctx);
+    CGPathRelease(spk);
+
+    if (loud) {
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineWidth(ctx, 1.35f);
+        CGContextAddArc(ctx, ox + 6.8f, 7.0f, 3.0f, -0.78f, 0.78f, 0);
+        CGContextStrokePath(ctx);
+        CGContextAddArc(ctx, ox + 6.8f, 7.0f, 5.6f, -0.82f, 0.82f, 0);
+        CGContextStrokePath(ctx);
+        CGContextAddArc(ctx, ox + 6.8f, 7.0f, 8.0f, -0.82f, 0.82f, 0);
+        CGContextStrokePath(ctx);
+    }
+
+    UIImage *res = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    if (loud) imgHigh = res;
+    else imgLow = res;
+    return res;
+}
+
+static UIImage *CM6VolumeTrackMinImage(void) {
+    static UIImage *img = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // Classic iOS 6 brushed silver/platinum metallic filled volume track (replaces bright blue!)
+        CGSize sz = CGSizeMake(14.0f, 9.0f);
+        UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        CGRect r = CGRectInset(CGRectMake(0.0f, 0.5f, sz.width, 8.0f), 0.25f, 0.25f);
+        UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:3.75f];
+
+        CGContextSaveGState(ctx);
+        [pill addClip];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[12] = {
+            0.94f, 0.95f, 0.97f, 1.0f,
+            0.80f, 0.82f, 0.86f, 1.0f,
+            0.66f, 0.69f, 0.74f, 1.0f
+        };
+        CGFloat locs[3] = { 0.0f, 0.50f, 1.0f };
+        CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, locs, 3);
+        CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, r.origin.y), CGPointMake(0.0f, CGRectGetMaxY(r)), 0);
+        CGGradientRelease(grad);
+        CGColorSpaceRelease(cs);
+
+        [[UIColor colorWithWhite:1.0f alpha:0.60f] setFill];
+        CGContextFillRect(ctx, CGRectMake(r.origin.x, r.origin.y, r.size.width, 1.0f));
+        CGContextRestoreGState(ctx);
+
+        [[UIColor colorWithWhite:0.0f alpha:0.45f] setStroke];
+        pill.lineWidth = 0.5f;
+        [pill stroke];
+
+        UIImage *raw = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        img = [raw resizableImageWithCapInsets:UIEdgeInsetsMake(0.0f, 5.0f, 0.0f, 5.0f)];
+    });
+    return img;
+}
+
+static UIImage *CM6VolumeTrackMaxImage(void) {
+    static UIImage *img = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // Classic recessed dark iOS 6 metallic trough
+        CGSize sz = CGSizeMake(14.0f, 9.0f);
+        UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        CGRect r = CGRectInset(CGRectMake(0.0f, 0.5f, sz.width, 8.0f), 0.25f, 0.25f);
+        UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:3.75f];
+
+        CGContextSaveGState(ctx);
+        [pill addClip];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[8] = {
+            0.05f, 0.06f, 0.08f, 0.96f,
+            0.16f, 0.18f, 0.21f, 0.96f
+        };
+        CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+        CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, r.origin.y), CGPointMake(0.0f, CGRectGetMaxY(r)), 0);
+        CGGradientRelease(grad);
+        CGColorSpaceRelease(cs);
+        CGContextRestoreGState(ctx);
+
+        [[UIColor colorWithWhite:1.0f alpha:0.20f] setStroke];
+        pill.lineWidth = 0.5f;
+        [pill stroke];
+
+        UIImage *raw = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        img = [raw resizableImageWithCapInsets:UIEdgeInsetsMake(0.0f, 5.0f, 0.0f, 5.0f)];
+    });
+    return img;
+}
+
+static void CM6PlayerSkipTrackDirect(int delta) {
+    id p = CM6ActivePlayer();
+    if (!p) return;
+    @try {
+        if ([p respondsToSelector:@selector(changePlaybackIndexBy:)]) {
+            [p changePlaybackIndexBy:delta];
+        }
+    } @catch (NSException *e) {
+    }
+}
+
 // ============================================================================
 // Classic iOS 6 Recessed Chrome-Knob Scrubber (Single-Shot Smooth Seek)
 // ============================================================================
@@ -3538,7 +3670,11 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
 @property (nonatomic, strong) UIButton *playPauseButton;
 @property (nonatomic, strong) UIButton *nextButton;
 @property (nonatomic, strong) UIButton *shuffleButton;
+@property (nonatomic, strong) UIImageView *volLowIcon;
+@property (nonatomic, strong) UIImageView *volHighIcon;
 @property (nonatomic, strong) MPVolumeView *volumeView;
+@property (nonatomic, strong) UILabel *swipeHintHUD;
+@property (nonatomic, assign) BOOL volumeSliderStyled;
 @property (nonatomic, strong) NSTimer *progressTimer;
 @property (nonatomic, weak) id lastAVItemObj;
 @property (nonatomic, copy) NSString *lastTrackKey;
@@ -3590,11 +3726,40 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
         UITapGestureRecognizer *artTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onArtworkTapped)];
         [self.artworkView addGestureRecognizer:artTap];
 
+        UISwipeGestureRecognizer *artSwipeLeft = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipeNextTrack)];
+        artSwipeLeft.direction = UISwipeGestureRecognizerDirectionLeft;
+        [self.artworkView addGestureRecognizer:artSwipeLeft];
+
+        UISwipeGestureRecognizer *artSwipeRight = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipePrevTrack)];
+        artSwipeRight.direction = UISwipeGestureRecognizerDirectionRight;
+        [self.artworkView addGestureRecognizer:artSwipeRight];
+
         self.lyricsView = [[CM6LyricsView alloc] initWithFrame:CGRectZero];
         self.lyricsView.delegate = self;
         self.lyricsView.alpha = 0.0f;
         self.lyricsView.hidden = YES;
         [self addSubview:self.lyricsView];
+
+        UISwipeGestureRecognizer *lyrSwipeLeft = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipeNextTrack)];
+        lyrSwipeLeft.direction = UISwipeGestureRecognizerDirectionLeft;
+        [self.lyricsView addGestureRecognizer:lyrSwipeLeft];
+
+        UISwipeGestureRecognizer *lyrSwipeRight = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipePrevTrack)];
+        lyrSwipeRight.direction = UISwipeGestureRecognizerDirectionRight;
+        [self.lyricsView addGestureRecognizer:lyrSwipeRight];
+
+        self.swipeHintHUD = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.swipeHintHUD.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.62f];
+        self.swipeHintHUD.textColor = [UIColor colorWithWhite:0.96f alpha:1.0f];
+        self.swipeHintHUD.font = CM6ThemeTitleFont(12.0f);
+        self.swipeHintHUD.textAlignment = NSTextAlignmentCenter;
+        self.swipeHintHUD.layer.cornerRadius = 12.0f;
+        self.swipeHintHUD.layer.borderWidth = 0.5f;
+        self.swipeHintHUD.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.28f].CGColor;
+        self.swipeHintHUD.clipsToBounds = YES;
+        self.swipeHintHUD.alpha = 0.0f;
+        self.swipeHintHUD.userInteractionEnabled = NO;
+        [self addSubview:self.swipeHintHUD];
 
         self.lyricsTogglePill = [UIButton buttonWithType:UIButtonTypeCustom];
         self.lyricsTogglePill.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.52f];
@@ -3675,9 +3840,20 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
         self.shuffleButton = [self makeButtonWithImage:CM6ShuffleIconImage(NO) action:@selector(onShuffleTapped:)];
         [self.bottomDeck addSubview:self.shuffleButton];
 
+        self.volLowIcon = [[UIImageView alloc] initWithImage:CM6VolumeSpeakerIconImage(NO)];
+        self.volLowIcon.contentMode = UIViewContentModeCenter;
+        self.volLowIcon.userInteractionEnabled = NO;
+        [self.bottomDeck addSubview:self.volLowIcon];
+
+        self.volHighIcon = [[UIImageView alloc] initWithImage:CM6VolumeSpeakerIconImage(YES)];
+        self.volHighIcon.contentMode = UIViewContentModeCenter;
+        self.volHighIcon.userInteractionEnabled = NO;
+        [self.bottomDeck addSubview:self.volHighIcon];
+
         self.volumeView = [[MPVolumeView alloc] initWithFrame:CGRectZero];
         self.volumeView.showsVolumeSlider = YES;
         self.volumeView.showsRouteButton = YES;
+        [self applyClassicVolumeSliderTheme];
         [self.bottomDeck addSubview:self.volumeView];
 
         self.lastDisplayedElapsedSec = -1;
@@ -3723,6 +3899,7 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
 
     self.artworkView.frame = CGRectMake(0.0f, 0.0f, w, stageH);
     self.lyricsView.frame = CGRectMake(0.0f, 0.0f, w, stageH);
+    self.swipeHintHUD.frame = CGRectMake(floorf((float)((w - 134.0f) * 0.5f)), 14.0f, 134.0f, 24.0f);
     CGFloat pillW = CM6IsVietnamese() ? 72.0f : 52.0f;
     self.lyricsTogglePill.frame = CGRectMake(8.0f, stageH - 28.0f, pillW, 22.0f);
 
@@ -3744,7 +3921,96 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
     self.nextButton.frame      = CGRectMake(midX + 56.0f - 24.0f, ctrlY, 48.0f, ctrlH);
     self.shuffleButton.frame   = CGRectMake(w - 10.0f - 38.0f,    ctrlY, 38.0f, ctrlH);
 
-    self.volumeView.frame = CGRectMake(20.0f, 94.0f, w - 40.0f, 30.0f);
+    self.volLowIcon.frame  = CGRectMake(14.0f, 99.0f, 16.0f, 14.0f);
+    self.volHighIcon.frame = CGRectMake(w - 30.0f, 99.0f, 16.0f, 14.0f);
+    self.volumeView.frame  = CGRectMake(36.0f, 94.0f, MAX(120.0f, w - 72.0f), 30.0f);
+    if (!self.volumeSliderStyled) {
+        [self applyClassicVolumeSliderTheme];
+    }
+}
+
+- (void)applyClassicVolumeSliderTheme {
+    if (!self.volumeView) return;
+    UIImage *minImg = CM6VolumeTrackMinImage();
+    UIImage *maxImg = CM6VolumeTrackMaxImage();
+    UIImage *knobImg = CM6ClassicChromeKnobImage(20.0f);
+
+    if ([self.volumeView respondsToSelector:@selector(setMinimumVolumeSliderImage:forState:)]) {
+        [self.volumeView setMinimumVolumeSliderImage:minImg forState:UIControlStateNormal];
+    }
+    if ([self.volumeView respondsToSelector:@selector(setMaximumVolumeSliderImage:forState:)]) {
+        [self.volumeView setMaximumVolumeSliderImage:maxImg forState:UIControlStateNormal];
+    }
+    if ([self.volumeView respondsToSelector:@selector(setVolumeThumbImage:forState:)]) {
+        [self.volumeView setVolumeThumbImage:knobImg forState:UIControlStateNormal];
+        [self.volumeView setVolumeThumbImage:knobImg forState:UIControlStateHighlighted];
+    }
+
+    for (UIView *sub in self.volumeView.subviews) {
+        if ([sub isKindOfClass:[UISlider class]]) {
+            UISlider *sl = (UISlider *)sub;
+            [sl setMinimumTrackImage:minImg forState:UIControlStateNormal];
+            [sl setMaximumTrackImage:maxImg forState:UIControlStateNormal];
+            [sl setThumbImage:knobImg forState:UIControlStateNormal];
+            [sl setThumbImage:knobImg forState:UIControlStateHighlighted];
+            self.volumeSliderStyled = YES;
+        }
+    }
+}
+
+- (void)showSwipeHUDText:(NSString *)text {
+    self.swipeHintHUD.text = text;
+    [self bringSubviewToFront:self.swipeHintHUD];
+    [UIView animateWithDuration:0.12 animations:^{
+        self.swipeHintHUD.alpha = 1.0f;
+    } completion:^(BOOL finished) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [UIView animateWithDuration:0.22 animations:^{
+                self.swipeHintHUD.alpha = 0.0f;
+            }];
+        });
+    }];
+}
+
+- (void)animateArtworkSwipeDirection:(BOOL)isNext {
+    CGFloat shift = isNext ? -34.0f : 34.0f;
+    UIView *target = self.showingLyrics ? (UIView *)self.lyricsView : (UIView *)self.artworkView;
+    [UIView animateWithDuration:0.11 animations:^{
+        target.transform = CGAffineTransformMakeTranslation(shift, 0.0f);
+        target.alpha = 0.65f;
+    } completion:^(BOOL finished) {
+        target.transform = CGAffineTransformMakeTranslation(-shift * 0.55f, 0.0f);
+        CM6FluidAnimate(0.18, ^{
+            target.transform = CGAffineTransformIdentity;
+            target.alpha = 1.0f;
+        }, nil);
+    }];
+}
+
+- (void)onSwipeNextTrack {
+    [self animateArtworkSwipeDirection:YES];
+    [self showSwipeHUDText:(CM6IsVietnamese() ? @"B\u00e0i ti\u1ebfp theo \u25b8\u25b8" : @"Next Track \u25b8\u25b8")];
+    self.seekLockUntil = 0.0;
+    self.hasTimeAnchor = NO;
+    self.lastAVItemObj = nil;
+    CM6PlayerSkipTrackDirect(1);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self refreshNowPlaying];
+        [self ensureTimerRunning:CM6PlayerIsPlaying()];
+    });
+}
+
+- (void)onSwipePrevTrack {
+    [self animateArtworkSwipeDirection:NO];
+    [self showSwipeHUDText:(CM6IsVietnamese() ? @"\u25c2\u25c2 B\u00e0i tr\u01b0\u1edbc" : @"\u25c2\u25c2 Previous")];
+    self.seekLockUntil = 0.0;
+    self.hasTimeAnchor = NO;
+    self.lastAVItemObj = nil;
+    CM6PlayerSkipTrackDirect(-1);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self refreshNowPlaying];
+        [self ensureTimerRunning:CM6PlayerIsPlaying()];
+    });
 }
 
 - (void)ensureTimerRunning:(BOOL)shouldRun {
@@ -6630,7 +6896,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     [self reloadArtistsIfNeeded:YES];
 }
 
-+ (CM6ArtistEntry *)buildEntryFromCollection:(MPMediaItemCollection *)col origIndex:(NSUInteger)origIdx sectionTitle:(NSString *)secTitle sectionRow:(NSUInteger)secRow {
++ (CM6ArtistEntry *)buildEntryFromCollection:(MPMediaItemCollection *)col origIndex:(NSUInteger)origIdx sectionTitle:(NSString *)secTitle sectionRow:(NSUInteger)secRow preferAlbumArtist:(BOOL)preferAlbumArtist {
     CM6ArtistEntry *e = [[CM6ArtistEntry alloc] init];
     e.origIndex = origIdx;
     e.sectionTitle = secTitle;
@@ -6641,9 +6907,17 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     NSUInteger songCnt = items ? items.count : col.count;
     if (!rep && songCnt > 0) rep = [items objectAtIndex:0];
 
-    id nameObj = rep ? [rep valueForProperty:MPMediaItemPropertyArtist] : nil;
-    if (![nameObj isKindOfClass:[NSString class]] || [(NSString *)nameObj length] == 0) {
+    id nameObj = nil;
+    if (preferAlbumArtist) {
         nameObj = rep ? [rep valueForProperty:MPMediaItemPropertyAlbumArtist] : nil;
+        if (![nameObj isKindOfClass:[NSString class]] || [(NSString *)nameObj length] == 0) {
+            nameObj = rep ? [rep valueForProperty:MPMediaItemPropertyArtist] : nil;
+        }
+    } else {
+        nameObj = rep ? [rep valueForProperty:MPMediaItemPropertyArtist] : nil;
+        if (![nameObj isKindOfClass:[NSString class]] || [(NSString *)nameObj length] == 0) {
+            nameObj = rep ? [rep valueForProperty:MPMediaItemPropertyAlbumArtist] : nil;
+        }
     }
     NSString *name = ([nameObj isKindOfClass:[NSString class]] && [(NSString *)nameObj length] > 0)
         ? (NSString *)nameObj
@@ -6687,11 +6961,57 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     return e;
 }
 
+- (MPMediaQuery *)liveArtistsQueryFromStockTable {
+    UITableView *stv = self.stockTableView;
+    if (!stv) return nil;
+    id ds = stv.dataSource;
+    if (!ds) ds = stv.delegate;
+    id innerDS = nil;
+    if (ds) {
+        if ([ds respondsToSelector:@selector(dataSource)]) {
+            @try { innerDS = [ds dataSource]; } @catch (NSException *e) {}
+        }
+        if (!innerDS) innerDS = CM6SafeObjectIvar(ds, "_dataSource");
+    }
+    MPMediaQuery *q = CM6SafeLiveQueryFromObject(ds);
+    if (!q && innerDS) q = CM6SafeLiveQueryFromObject(innerDS);
+    if (!q) {
+        UIViewController *vc = CM6FindViewControllerForView(stv);
+        if (vc) {
+            q = CM6SafeLiveQueryFromObject(vc);
+            if (!q && [vc respondsToSelector:@selector(dataSource)]) {
+                @try { q = CM6SafeLiveQueryFromObject([(id)vc dataSource]); } @catch (NSException *e) {}
+            }
+        }
+    }
+    if (q && (q.groupingType == MPMediaGroupingArtist || q.groupingType == MPMediaGroupingAlbumArtist)) {
+        return q;
+    }
+    return nil;
+}
+
+- (NSInteger)stockTotalArtistRows {
+    UITableView *stv = self.stockTableView;
+    if (!stv) return -1;
+    NSInteger tvSecs = [stv numberOfSections];
+    if (tvSecs <= 0) return -1;
+    NSString *hdr0 = CM6TableHeaderTitleForSection(stv, 0);
+    NSInteger startSec = (tvSecs > 1 && hdr0.length == 0 && [stv numberOfRowsInSection:0] <= 1) ? 1 : 0;
+    NSInteger total = 0;
+    for (NSInteger s = startSec; s < tvSecs; s++) {
+        NSInteger r = [stv numberOfRowsInSection:s];
+        if (r > 0) total += r;
+    }
+    return total;
+}
+
 - (void)reloadArtistsIfNeeded:(BOOL)force {
     if (self.isLoadingData) return;
     if (!force && self.allEntries && self.allEntries.count > 0) return;
     self.isLoadingData = YES;
 
+    MPMediaQuery *liveQ = [self liveArtistsQueryFromStockTable];
+    NSInteger stockRowCount = [self stockTotalArtistRows];
     __weak CM6ArtistsOverlayView *weakSelf = self;
     dispatch_async([CM6MediaCache sharedCache].mediaQueue, ^{
         @autoreleasepool {
@@ -6701,7 +7021,20 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
             NSUInteger totalAlbums = 0;
 
             @try {
-                MPMediaQuery *aq = [MPMediaQuery artistsQuery];
+                MPMediaQuery *aq = liveQ;
+                if (!aq) {
+                    MPMediaQuery *stdQ = [MPMediaQuery artistsQuery];
+                    MPMediaQuery *albArtQ = [MPMediaQuery artistsQuery];
+                    albArtQ.groupingType = MPMediaGroupingAlbumArtist;
+                    if (stockRowCount > 0) {
+                        NSInteger dStd = labs((long)[stdQ.collections count] - (long)stockRowCount);
+                        NSInteger dAlb = labs((long)[albArtQ.collections count] - (long)stockRowCount);
+                        aq = (dAlb < dStd) ? albArtQ : stdQ;
+                    } else {
+                        aq = stdQ;
+                    }
+                }
+                BOOL preferAlbArtist = (aq.groupingType == MPMediaGroupingAlbumArtist);
                 NSArray *cols = [aq collections];
                 NSArray *qSecs = [aq collectionSections];
                 NSUInteger total = cols ? cols.count : 0;
@@ -6716,7 +7049,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
                         NSMutableArray *secList = [NSMutableArray arrayWithCapacity:(end - loc)];
                         for (NSUInteger i = loc; i < end; i++) {
                             MPMediaItemCollection *col = [cols objectAtIndex:i];
-                            CM6ArtistEntry *e = [CM6ArtistsOverlayView buildEntryFromCollection:col origIndex:i sectionTitle:secTitle sectionRow:(i - loc)];
+                            CM6ArtistEntry *e = [CM6ArtistsOverlayView buildEntryFromCollection:col origIndex:i sectionTitle:secTitle sectionRow:(i - loc) preferAlbumArtist:preferAlbArtist];
                             totalAlbums += e.albumCount;
                             [secList addObject:e];
                             [entries addObject:e];
@@ -6733,7 +7066,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
                     NSMutableArray *secList = [NSMutableArray arrayWithCapacity:total];
                     for (NSUInteger i = 0; i < total; i++) {
                         MPMediaItemCollection *col = [cols objectAtIndex:i];
-                        CM6ArtistEntry *e = [CM6ArtistsOverlayView buildEntryFromCollection:col origIndex:i sectionTitle:@"" sectionRow:i];
+                        CM6ArtistEntry *e = [CM6ArtistsOverlayView buildEntryFromCollection:col origIndex:i sectionTitle:@"" sectionRow:i preferAlbumArtist:preferAlbArtist];
                         totalAlbums += e.albumCount;
                         [secList addObject:e];
                         [entries addObject:e];
@@ -6749,7 +7082,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
             NSUInteger artistCnt = entries.count;
             NSString *footStr = nil;
             if (CM6IsVietnamese()) {
-                footStr = [NSString stringWithFormat:@"%lu ngh\u1ec7 s\u0129 \u2022 %lu album",
+                footStr = [NSString stringWithFormat:@"%lu ngh\u1ec7 s\u1ef9 \u2022 %lu album",
                            (unsigned long)artistCnt, (unsigned long)totalAlbums];
             } else {
                 footStr = [NSString stringWithFormat:@"%lu %@ \u2022 %lu %@",
@@ -6811,27 +7144,121 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     [self.tableView reloadData];
 }
 
+- (NSString *)stockArtistNameAtIndexPath:(NSIndexPath *)ip {
+    UITableView *stv = self.stockTableView;
+    if (!stv || !ip) return nil;
+    UITableViewCell *cell = [stv cellForRowAtIndexPath:ip];
+    if (!cell && stv.dataSource && [stv.dataSource respondsToSelector:@selector(tableView:cellForRowAtIndexPath:)]) {
+        @try {
+            cell = [stv.dataSource tableView:stv cellForRowAtIndexPath:ip];
+        } @catch (NSException *e) {
+            cell = nil;
+        }
+    }
+    if (!cell) return nil;
+
+    id cfg = CM6GetConfiguration(cell);
+    if (!cfg) {
+        UIView *dw = nil;
+        UIView *host = nil;
+        cfg = CM6FindConfigurationAndDrawView(cell, &dw, &host);
+    }
+    NSString *title = nil;
+    NSString *sub = nil;
+    CM6ExtractCellStrings(cell, cfg, &title, &sub);
+    if (title.length > 0) return title;
+
+    id ent = CM6GetEntityFromConfig(cfg);
+    if (!ent) ent = CM6SafeScanForMediaEntity(cell);
+    if ([ent isKindOfClass:[MPMediaItemCollection class]]) {
+        MPMediaItem *rep = [(MPMediaItemCollection *)ent representativeItem];
+        id a = rep ? [rep valueForProperty:MPMediaItemPropertyArtist] : nil;
+        if ([a isKindOfClass:[NSString class]] && [(NSString *)a length] > 0) return (NSString *)a;
+        id aa = rep ? [rep valueForProperty:MPMediaItemPropertyAlbumArtist] : nil;
+        if ([aa isKindOfClass:[NSString class]] && [(NSString *)aa length] > 0) return (NSString *)aa;
+    } else if ([ent isKindOfClass:[MPMediaItem class]]) {
+        id a = [(MPMediaItem *)ent valueForProperty:MPMediaItemPropertyArtist];
+        if ([a isKindOfClass:[NSString class]] && [(NSString *)a length] > 0) return (NSString *)a;
+    }
+    return nil;
+}
+
+- (BOOL)artistName:(NSString *)a matchesName:(NSString *)b {
+    if (a.length == 0 || b.length == 0) return NO;
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *ta = [a stringByTrimmingCharactersInSet:ws];
+    NSString *tb = [b stringByTrimmingCharactersInSet:ws];
+    if ([ta caseInsensitiveCompare:tb] == NSOrderedSame) return YES;
+    return NO;
+}
+
+- (NSIndexPath *)scanSection:(NSInteger)section inStockTable:(UITableView *)stv forArtistName:(NSString *)targetName {
+    if (!stv || targetName.length == 0 || section < 0 || section >= [stv numberOfSections]) return nil;
+    NSInteger rows = [stv numberOfRowsInSection:section];
+    for (NSInteger r = 0; r < rows; r++) {
+        NSIndexPath *ip = [NSIndexPath indexPathForRow:r inSection:section];
+        NSString *nm = [self stockArtistNameAtIndexPath:ip];
+        if ([self artistName:nm matchesName:targetName]) {
+            return ip;
+        }
+    }
+    return nil;
+}
+
 - (NSIndexPath *)stockIndexPathForArtistEntry:(CM6ArtistEntry *)entry {
     UITableView *stv = self.stockTableView;
     if (!stv || !entry) return nil;
     NSInteger tvSecs = [stv numberOfSections];
     if (tvSecs <= 0) return nil;
 
-    // 1. Exact section header match ("A", "B", "D", "Đ", "#")
+    NSInteger matchedSection = -1;
+    NSIndexPath *candidate = nil;
+
+    // 1. Exact section header match ("A", "B", "C", "D", "Đ", "#")
     if (entry.sectionTitle.length > 0) {
         for (NSInteger s = 0; s < tvSecs; s++) {
             NSString *hdr = CM6TableHeaderTitleForSection(stv, s);
             if (hdr.length > 0 && [hdr caseInsensitiveCompare:entry.sectionTitle] == NSOrderedSame) {
+                matchedSection = s;
                 NSInteger rows = [stv numberOfRowsInSection:s];
                 if ((NSInteger)entry.sectionRow < rows) {
-                    return [NSIndexPath indexPathForRow:(NSInteger)entry.sectionRow inSection:s];
+                    candidate = [NSIndexPath indexPathForRow:(NSInteger)entry.sectionRow inSection:s];
                 }
                 break;
             }
         }
     }
 
-    // 2. Cumulative flat row index across stock artist sections
+    // 2. Verify candidate's actual stock artist name — eliminates off-by-1 shifts (e.g. AlbumArtist vs Artist)!
+    if (candidate) {
+        NSString *candName = [self stockArtistNameAtIndexPath:candidate];
+        if (candName.length == 0 || [self artistName:candName matchesName:entry.name]) {
+            return candidate;
+        }
+    }
+
+    // 3. Scan the matched section by exact artist name first (super fast, ~5-25 rows!)
+    if (matchedSection >= 0) {
+        NSIndexPath *exact = [self scanSection:matchedSection inStockTable:stv forArtistName:entry.name];
+        if (exact) return exact;
+        if (matchedSection > 0) {
+            exact = [self scanSection:(matchedSection - 1) inStockTable:stv forArtistName:entry.name];
+            if (exact) return exact;
+        }
+        if (matchedSection + 1 < tvSecs) {
+            exact = [self scanSection:(matchedSection + 1) inStockTable:stv forArtistName:entry.name];
+            if (exact) return exact;
+        }
+    }
+
+    // 4. Full stock section scan by exact name (handles "The Chainsmokers" under T vs C, Vietnamese D/Đ, etc.)
+    for (NSInteger s = 0; s < tvSecs; s++) {
+        if (s == matchedSection) continue;
+        NSIndexPath *exact = [self scanSection:s inStockTable:stv forArtistName:entry.name];
+        if (exact) return exact;
+    }
+
+    // 5. Cumulative flat row index fallback
     NSString *hdr0 = CM6TableHeaderTitleForSection(stv, 0);
     NSInteger startSec = (tvSecs > 1 && hdr0.length == 0 && [stv numberOfRowsInSection:0] <= 1) ? 1 : 0;
     NSUInteger rem = entry.origIndex;
@@ -6843,7 +7270,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
         }
         rem -= (NSUInteger)rows;
     }
-    return nil;
+    return candidate;
 }
 
 #pragma mark - UISearchBarDelegate
@@ -7067,6 +7494,7 @@ static NSString *const kCM6SleepTimerChangedNotification = @"CM6SleepTimerChange
 @property (nonatomic, assign) BOOL isActive;
 @property (nonatomic, strong) NSTimer *timer;
 + (CM6SleepTimerManager *)sharedManager;
+- (void)startWithSeconds:(NSInteger)seconds;
 - (void)startWithMinutes:(NSInteger)minutes;
 - (void)cancel;
 - (NSString *)formattedRemaining;
@@ -7083,10 +7511,10 @@ static NSString *const kCM6SleepTimerChangedNotification = @"CM6SleepTimerChange
     return mgr;
 }
 
-- (void)startWithMinutes:(NSInteger)minutes {
+- (void)startWithSeconds:(NSInteger)seconds {
     [self cancel];
-    if (minutes <= 0) return;
-    self.remainingSeconds = minutes * 60;
+    if (seconds <= 0) return;
+    self.remainingSeconds = seconds;
     self.isActive = YES;
     self.timer = [NSTimer timerWithTimeInterval:1.0
                                          target:self
@@ -7095,6 +7523,10 @@ static NSString *const kCM6SleepTimerChangedNotification = @"CM6SleepTimerChange
                                         repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
     [[NSNotificationCenter defaultCenter] postNotificationName:kCM6SleepTimerChangedNotification object:self];
+}
+
+- (void)startWithMinutes:(NSInteger)minutes {
+    [self startWithSeconds:(minutes * 60)];
 }
 
 - (void)cancel {
@@ -7123,9 +7555,132 @@ static NSString *const kCM6SleepTimerChangedNotification = @"CM6SleepTimerChange
 
 - (NSString *)formattedRemaining {
     NSInteger s = MAX(0, self.remainingSeconds);
-    NSInteger m = s / 60;
+    NSInteger hrs = s / 3600;
+    NSInteger m = (s % 3600) / 60;
     NSInteger sec = s % 60;
+    if (hrs > 0) {
+        return [NSString stringWithFormat:@"%ld:%02ld:%02ld", (long)hrs, (long)m, (long)sec];
+    }
     return [NSString stringWithFormat:@"%ld:%02ld", (long)m, (long)sec];
+}
+
+@end
+
+// ============================================================================
+// Classic iOS 6 Custom Sleep Timer Wheel Sheet (UIDatePickerModeCountDownTimer)
+// ============================================================================
+@interface CM6CustomTimerSheetView : UIView
+@property (nonatomic, strong) UIView *backdropView;
+@property (nonatomic, strong) UIView *sheetView;
+@property (nonatomic, strong) UIDatePicker *picker;
+@property (nonatomic, copy) void (^onConfirmSeconds)(NSInteger seconds);
++ (void)presentInView:(UIView *)hostView onConfirm:(void (^)(NSInteger seconds))onConfirm;
+@end
+
+@implementation CM6CustomTimerSheetView
+
++ (void)presentInView:(UIView *)hostView onConfirm:(void (^)(NSInteger seconds))onConfirm {
+    if (!hostView) return;
+    CM6CustomTimerSheetView *v = [[CM6CustomTimerSheetView alloc] initWithFrame:hostView.bounds];
+    v.onConfirmSeconds = onConfirm;
+    [hostView addSubview:v];
+    [v showAnimated];
+}
+
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.autoresizingMask = (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight);
+        self.backgroundColor = [UIColor clearColor];
+
+        self.backdropView = [[UIView alloc] initWithFrame:self.bounds];
+        self.backdropView.autoresizingMask = (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight);
+        self.backdropView.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.52f];
+        self.backdropView.alpha = 0.0f;
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onCancelTapped)];
+        [self.backdropView addGestureRecognizer:tap];
+        [self addSubview:self.backdropView];
+
+        CGFloat w = MAX(320.0f, frame.size.width);
+        CGFloat sheetH = 260.0f;
+        self.sheetView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, frame.size.height, w, sheetH)];
+        self.sheetView.backgroundColor = [UIColor colorWithRed:0.12f green:0.13f blue:0.15f alpha:1.0f];
+        [self addSubview:self.sheetView];
+
+        UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0.0f, 0.0f, w, 44.0f)];
+        tb.barStyle = UIBarStyleBlackOpaque;
+        UIBarButtonItem *cancelBtn = [[UIBarButtonItem alloc] initWithTitle:(CM6IsVietnamese() ? @"H\u1ee7y" : @"Cancel")
+                                                                      style:UIBarButtonItemStyleBordered
+                                                                     target:self
+                                                                     action:@selector(onCancelTapped)];
+        UIBarButtonItem *flex1 = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+        UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 170.0f, 24.0f)];
+        tLbl.backgroundColor = [UIColor clearColor];
+        tLbl.textAlignment = NSTextAlignmentCenter;
+        tLbl.font = CM6ThemeTitleFont(15.0f);
+        tLbl.textColor = [UIColor whiteColor];
+        tLbl.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.7f];
+        tLbl.shadowOffset = CGSizeMake(0.0f, -0.5f);
+        tLbl.text = CM6IsVietnamese() ? @"Ch\u1ecdn th\u1eddi gian" : @"Custom Timer";
+        UIBarButtonItem *titleItem = [[UIBarButtonItem alloc] initWithCustomView:tLbl];
+        UIBarButtonItem *flex2 = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+        UIBarButtonItem *startBtn = [[UIBarButtonItem alloc] initWithTitle:(CM6IsVietnamese() ? @"B\u1eaft \u0111\u1ea7u" : @"Start")
+                                                                     style:UIBarButtonItemStyleDone
+                                                                    target:self
+                                                                    action:@selector(onStartTapped)];
+        [tb setItems:[NSArray arrayWithObjects:cancelBtn, flex1, titleItem, flex2, startBtn, nil] animated:NO];
+        [self.sheetView addSubview:tb];
+
+        self.picker = [[UIDatePicker alloc] initWithFrame:CGRectMake(0.0f, 44.0f, w, 216.0f)];
+        self.picker.datePickerMode = UIDatePickerModeCountDownTimer;
+        self.picker.minuteInterval = 1;
+        self.picker.countDownDuration = 1200.0;
+        [self.sheetView addSubview:self.picker];
+
+        __weak UIDatePicker *weakPicker = self.picker;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIDatePicker *sp = weakPicker;
+            if (sp) sp.countDownDuration = 1200.0;
+        });
+    }
+    return self;
+}
+
+- (void)showAnimated {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    CGFloat sheetH = 260.0f;
+    self.sheetView.frame = CGRectMake(0.0f, h, w, sheetH);
+    [UIView animateWithDuration:0.24 animations:^{
+        self.backdropView.alpha = 1.0f;
+        self.sheetView.frame = CGRectMake(0.0f, h - sheetH, w, sheetH);
+    }];
+}
+
+- (void)dismissAnimated {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    [UIView animateWithDuration:0.20 animations:^{
+        self.backdropView.alpha = 0.0f;
+        self.sheetView.frame = CGRectMake(0.0f, h, w, 260.0f);
+    } completion:^(BOOL finished) {
+        [self removeFromSuperview];
+    }];
+}
+
+- (void)onCancelTapped {
+    [self dismissAnimated];
+}
+
+- (void)onStartTapped {
+    NSTimeInterval dur = self.picker ? self.picker.countDownDuration : 1200.0;
+    NSInteger mins = (NSInteger)floor(dur / 60.0 + 0.5);
+    if (mins < 1) mins = 1;
+    NSInteger secs = mins * 60;
+    if (self.onConfirmSeconds) {
+        self.onConfirmSeconds(secs);
+    }
+    [self dismissAnimated];
 }
 
 @end
@@ -7762,6 +8317,7 @@ static NSString *const kCM6SleepTimerChangedNotification = @"CM6SleepTimerChange
                                                   (CM6IsVietnamese() ? @"30 ph\u00fat" : @"30 minutes"),
                                                   (CM6IsVietnamese() ? @"45 ph\u00fat" : @"45 minutes"),
                                                   (CM6IsVietnamese() ? @"60 ph\u00fat" : @"60 minutes"),
+                                                  (CM6IsVietnamese() ? @"T\u00f9y ch\u1ec9nh th\u1eddi gian..." : @"Custom Time..."),
                                                   nil];
     sheet.cancelButtonIndex = [sheet addButtonWithTitle:cancel];
     UITabBarController *tbc = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
@@ -7782,6 +8338,15 @@ static NSString *const kCM6SleepTimerChangedNotification = @"CM6SleepTimerChange
     }
     NSInteger offset = (actionSheet.destructiveButtonIndex >= 0) ? 1 : 0;
     NSInteger choice = buttonIndex - offset;
+    if (choice == 4) {
+        UIView *host = self.window ? (UIView *)self.window : self;
+        UITabBarController *tbc = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
+        if (tbc && tbc.view) host = tbc.view;
+        [CM6CustomTimerSheetView presentInView:host onConfirm:^(NSInteger seconds) {
+            [[CM6SleepTimerManager sharedManager] startWithSeconds:seconds];
+        }];
+        return;
+    }
     NSInteger mins = 0;
     if (choice == 0) mins = 15;
     else if (choice == 1) mins = 30;

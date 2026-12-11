@@ -1,8 +1,8 @@
 Package: com.solidglass.classicmusic6
 Name: ClassicMusic6
-Version: 1.6.0
+Version: 1.7.0
 Architecture: iphoneos-arm
-Description: Ultra-smooth stock-faithful iOS 6.1.3 Music.app enhancement for iPhone 4S (armv7): unified silver/graphite typography across all tabs, overlap-free Playlists tab with neutral grey + icon and 2x2 mosaic covers, redesigned Artists tab with 40x40pt circular avatars & album/song counts, redesigned More dashboard (Library stats card, Sleep Timer, Shuffle All, Top 5 Most Played), Songs & Playlist Detail with 40x40pt art, Mini Player -> Now Playing, and 15Hz real-time Lyrics.
+Description: Ultra-smooth stock-faithful iOS 6.1.3 Music.app enhancement for iPhone 4S (armv7): unified silver/graphite typography across all tabs, overlap-free Playlists tab, exact name-verified Artists tab with circular avatars, More dashboard with custom wheel Sleep Timer & Top 5 Most Played, Songs & Playlist Detail with 40x40pt art, Mini Player -> Now Playing, artwork swipe next/prev, brushed silver iOS 6 volume slider with speaker icons, and 15Hz real-time Lyrics.
 Maintainer: SolidGlass26
 Author: SolidGlass26
 Section: Tweaks
