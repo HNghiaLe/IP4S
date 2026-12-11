@@ -1,20 +1,19 @@
-// ClassicMusic6 v1.8.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
+// ClassicMusic6 v1.9.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
 // Built on the proven v1.1.0 in-process MPAVController foundation (zero crash, zero IPC deadlock, low RAM)
 // Target: iPhone 4S (armv7, iOS 6.1.3, 320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod | ARC
 // Zero Obj-C literals | Zero Obj-C subscripting | Zero iOS 7+ APIs | Unix LF only
 //
-// v1.8.0 Key Improvements:
-//   1. Active Song Speaker Clearance & 0%-CPU GPU Marquee: dynamically shrinks title/subtitle width
-//      8pt left of the speaker icon on live playback changes and smoothly scrolls overflowing active
-//      titles via CAKeyframeAnimation inside a clipped container (zero overlap, 0% CPU).
-//   2. Custom Sleep Timer Sheet Presentation: mounts in keyWindow at zPosition 120 and hides Mini
-//      Player while open so the timer wheel is 100% unobstructed.
-//   3. Live Auto-Refreshing "Nghe nhieu nhat" (Top 5 Most Played): automatically updates Section 2
-//      whenever a track finishes or you switch back to the "Them" tab (no app restart required).
-//   4. Deep iPhone 4S Performance & Thermal Optimization: single-pass SQLite scan in "Them" (~10x
-//      faster), pre-rendered section header bitmap (zero CAGradientLayer on scroll), 1Hz progress-only
-//      Mini Player tick, dynamic Now Playing timer (15Hz only when Lyrics visible, 4Hz on artwork),
-//      and O(1) overlay skip in legacy cell hooks.
+// v1.9.0 Key Improvements:
+//   1. Reliable "Them DS bai hat..." (Add Playlist) + Modal Song Picker Protection: materializes row 0,
+//      runs full UITableView selection + iPodUI actionRows/addPlaylist fallback, never mounts overlays
+//      or Mini Player over modal Add Songs pickers or editing tables, and auto-refreshes newly created
+//      playlists & added songs immediately.
+//   2. Clean Instant Single-Swipe Next/Prev on Now Playing: removes "Bai tiep theo"/"Bai truoc" HUD
+//      text completely and uses ignoreElapsedTime:YES (+ fallback) so swiping right ALWAYS jumps
+//      directly to the previous track in 1 swipe even mid-song.
+//   3. Balanced Right-Edge Active Speaker Icon in "Bai hat": shifts speaker icon 11pt closer to the
+//      right edge (more title room + cleaner spacing beside the A-Z # index bar) while keeping 0%-CPU
+//      GPU marquee scrolling & all v1.8.0 performance/thermal optimizations intact.
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -77,6 +76,11 @@
 - (void)pause;
 - (void)togglePlayback;
 - (void)changePlaybackIndexBy:(int)delta;
+- (void)changePlaybackIndexBy:(int)delta deltaType:(int)type ignoreElapsedTime:(BOOL)ignore;
+- (void)changePlaybackIndexBy:(int)delta deltaType:(int)type ignoreElapsedTime:(BOOL)ignore allowSkippingUnskippableContent:(BOOL)allow;
+- (NSArray *)actionRows;
+- (SEL)action;
+- (void)performActionForActionRow:(id)row animated:(BOOL)animated;
 - (unsigned int)shuffleType;
 - (void)setShuffleType:(unsigned int)type;
 - (unsigned int)repeatType;
@@ -2094,6 +2098,28 @@ static void CM6PlayerSkipTrackDirect(int delta) {
     id p = CM6ActivePlayer();
     if (!p) return;
     @try {
+        if (delta < 0) {
+            if ([p respondsToSelector:@selector(changePlaybackIndexBy:deltaType:ignoreElapsedTime:allowSkippingUnskippableContent:)]) {
+                [p changePlaybackIndexBy:delta deltaType:0 ignoreElapsedTime:YES allowSkippingUnskippableContent:YES];
+                return;
+            }
+            if ([p respondsToSelector:@selector(changePlaybackIndexBy:deltaType:ignoreElapsedTime:)]) {
+                [p changePlaybackIndexBy:delta deltaType:0 ignoreElapsedTime:YES];
+                return;
+            }
+            id beforeItem = [p respondsToSelector:@selector(currentItem)] ? [p currentItem] : nil;
+            if ([p respondsToSelector:@selector(setCurrentTime:)]) {
+                [p setCurrentTime:0.0];
+            }
+            if ([p respondsToSelector:@selector(changePlaybackIndexBy:)]) {
+                [p changePlaybackIndexBy:-1];
+                id afterItem = [p respondsToSelector:@selector(currentItem)] ? [p currentItem] : nil;
+                if (beforeItem && afterItem == beforeItem) {
+                    [p changePlaybackIndexBy:-1];
+                }
+            }
+            return;
+        }
         if ([p respondsToSelector:@selector(changePlaybackIndexBy:)]) {
             [p changePlaybackIndexBy:delta];
         }
@@ -3618,6 +3644,7 @@ static BOOL CM6TriggerNowPlayingInTabController(UITabBarController *tbc) {
 
     UIView *activeNP = gCM6ActiveNowPlayingView;
     BOOL tabBarHidden = (gCM6ModalSheetOpen ||
+                         tbc.presentedViewController != nil ||
                          tbc.tabBar.hidden ||
                          tbc.tabBar.alpha < 0.05f ||
                          fabsf((float)tbc.tabBar.frame.origin.x) > 4.0f ||
@@ -3723,7 +3750,6 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
 @property (nonatomic, strong) UIImageView *volLowIcon;
 @property (nonatomic, strong) UIImageView *volHighIcon;
 @property (nonatomic, strong) MPVolumeView *volumeView;
-@property (nonatomic, strong) UILabel *swipeHintHUD;
 @property (nonatomic, assign) BOOL volumeSliderStyled;
 @property (nonatomic, strong) NSTimer *progressTimer;
 @property (nonatomic, assign) double activeTimerInterval;
@@ -3798,19 +3824,6 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
         UISwipeGestureRecognizer *lyrSwipeRight = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipePrevTrack)];
         lyrSwipeRight.direction = UISwipeGestureRecognizerDirectionRight;
         [self.lyricsView addGestureRecognizer:lyrSwipeRight];
-
-        self.swipeHintHUD = [[UILabel alloc] initWithFrame:CGRectZero];
-        self.swipeHintHUD.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.62f];
-        self.swipeHintHUD.textColor = [UIColor colorWithWhite:0.96f alpha:1.0f];
-        self.swipeHintHUD.font = CM6ThemeTitleFont(12.0f);
-        self.swipeHintHUD.textAlignment = NSTextAlignmentCenter;
-        self.swipeHintHUD.layer.cornerRadius = 12.0f;
-        self.swipeHintHUD.layer.borderWidth = 0.5f;
-        self.swipeHintHUD.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.28f].CGColor;
-        self.swipeHintHUD.clipsToBounds = YES;
-        self.swipeHintHUD.alpha = 0.0f;
-        self.swipeHintHUD.userInteractionEnabled = NO;
-        [self addSubview:self.swipeHintHUD];
 
         self.lyricsTogglePill = [UIButton buttonWithType:UIButtonTypeCustom];
         self.lyricsTogglePill.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.52f];
@@ -3950,7 +3963,6 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
 
     self.artworkView.frame = CGRectMake(0.0f, 0.0f, w, stageH);
     self.lyricsView.frame = CGRectMake(0.0f, 0.0f, w, stageH);
-    self.swipeHintHUD.frame = CGRectMake(floorf((float)((w - 134.0f) * 0.5f)), 14.0f, 134.0f, 24.0f);
     CGFloat pillW = CM6IsVietnamese() ? 72.0f : 52.0f;
     self.lyricsTogglePill.frame = CGRectMake(8.0f, stageH - 28.0f, pillW, 22.0f);
 
@@ -4009,20 +4021,6 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
     }
 }
 
-- (void)showSwipeHUDText:(NSString *)text {
-    self.swipeHintHUD.text = text;
-    [self bringSubviewToFront:self.swipeHintHUD];
-    [UIView animateWithDuration:0.12 animations:^{
-        self.swipeHintHUD.alpha = 1.0f;
-    } completion:^(BOOL finished) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [UIView animateWithDuration:0.22 animations:^{
-                self.swipeHintHUD.alpha = 0.0f;
-            }];
-        });
-    }];
-}
-
 - (void)animateArtworkSwipeDirection:(BOOL)isNext {
     CGFloat shift = isNext ? -34.0f : 34.0f;
     UIView *target = self.showingLyrics ? (UIView *)self.lyricsView : (UIView *)self.artworkView;
@@ -4040,12 +4038,11 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
 
 - (void)onSwipeNextTrack {
     [self animateArtworkSwipeDirection:YES];
-    [self showSwipeHUDText:(CM6IsVietnamese() ? @"B\u00e0i ti\u1ebfp theo \u25b8\u25b8" : @"Next Track \u25b8\u25b8")];
     self.seekLockUntil = 0.0;
     self.hasTimeAnchor = NO;
     self.lastAVItemObj = nil;
     CM6PlayerSkipTrackDirect(1);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self refreshNowPlaying];
         [self ensureTimerRunning:CM6PlayerIsPlaying()];
     });
@@ -4053,12 +4050,11 @@ static __weak CM6MiniPlayerBar *gCM6MiniPlayerBar = nil;
 
 - (void)onSwipePrevTrack {
     [self animateArtworkSwipeDirection:NO];
-    [self showSwipeHUDText:(CM6IsVietnamese() ? @"\u25c2\u25c2 B\u00e0i tr\u01b0\u1edbc" : @"\u25c2\u25c2 Previous")];
     self.seekLockUntil = 0.0;
     self.hasTimeAnchor = NO;
     self.lastAVItemObj = nil;
     CM6PlayerSkipTrackDirect(-1);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self refreshNowPlaying];
         [self ensureTimerRunning:CM6PlayerIsPlaying()];
     });
@@ -6067,10 +6063,10 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
 
     CGFloat w = MAX(280.0f, self.tableView.bounds.size.width);
     BOOL hasIndexBar = (!self.isSearching && !self.isSearchEditing && self.sectionIndexTitles && self.sectionIndexTitles.count >= 2);
-    CGFloat indexReserve = hasIndexBar ? 30.0f : 12.0f;
-    CGFloat spkX = w - indexReserve - 16.0f;
+    CGFloat indexReserve = hasIndexBar ? 20.0f : 10.0f;
+    CGFloat spkX = w - indexReserve - 15.0f;
     CGFloat textX = 55.0f;
-    CGFloat rightEdge = isPlaying ? (spkX - 8.0f) : (w - indexReserve - 6.0f);
+    CGFloat rightEdge = isPlaying ? (spkX - 6.0f) : (w - indexReserve - 4.0f);
     CGFloat textW = MAX(80.0f, rightEdge - textX);
 
     if (titleClip) {
@@ -6744,12 +6740,196 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
     UITableView *stv = self.stockTableView;
     if (!stv || !ip) return;
     id del = stv.delegate;
-    if (del && [del respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+    if (del && [del respondsToSelector:@selector(tableView:willSelectRowAtIndexPath:)]) {
         @try {
-            [del tableView:stv didSelectRowAtIndexPath:ip];
+            NSIndexPath *resolved = [del tableView:stv willSelectRowAtIndexPath:ip];
+            if (resolved) ip = resolved;
         } @catch (NSException *e) {
         }
     }
+    if (del && [del respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+        @try {
+            [stv selectRowAtIndexPath:ip animated:NO scrollPosition:UITableViewScrollPositionNone];
+            [del tableView:stv didSelectRowAtIndexPath:ip];
+            [stv deselectRowAtIndexPath:ip animated:NO];
+        } @catch (NSException *e) {
+        }
+    }
+}
+
+- (BOOL)tryInvokeAddPlaylistSelectorOnObject:(id)obj {
+    if (!obj || obj == [NSNull null]) return NO;
+    // 1. Check IUMediaActionRow array first (stock iOS 6 iPodUI action row mechanism)
+    if ([obj respondsToSelector:@selector(actionRows)]) {
+        @try {
+            NSArray *rows = [obj actionRows];
+            if ([rows isKindOfClass:[NSArray class]] && rows.count > 0) {
+                id r0 = [rows objectAtIndex:0];
+                if (r0 && [r0 respondsToSelector:@selector(action)]) {
+                    SEL act = [r0 action];
+                    if (act) {
+                        UITableView *stv = self.stockTableView;
+                        UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
+                        if (vc && [vc respondsToSelector:act]) {
+                            [[UIApplication sharedApplication] sendAction:act to:vc from:r0 forEvent:nil];
+                            return YES;
+                        }
+                        if ([obj respondsToSelector:act]) {
+                            [[UIApplication sharedApplication] sendAction:act to:obj from:r0 forEvent:nil];
+                            return YES;
+                        }
+                        if (stv && stv.delegate && [stv.delegate respondsToSelector:act]) {
+                            [[UIApplication sharedApplication] sendAction:act to:stv.delegate from:r0 forEvent:nil];
+                            return YES;
+                        }
+                    }
+                }
+            }
+        } @catch (NSException *e) {
+        }
+    }
+
+    // 2. Scan for safe 0-arg or 1-arg AddPlaylist action selector in class hierarchy
+    Class cls = [obj class];
+    for (int depth = 0; depth < 6 && cls != Nil && cls != [UIViewController class] && cls != [NSObject class]; depth++) {
+        unsigned int mCount = 0;
+        Method *methods = class_copyMethodList(cls, &mCount);
+        if (methods != NULL) {
+            for (unsigned int i = 0; i < mCount; i++) {
+                SEL sel = method_getName(methods[i]);
+                NSString *sName = NSStringFromSelector(sel);
+                if (!sName) continue;
+                NSString *low = [sName lowercaseString];
+                BOOL looksLikeAdd = ([low rangeOfString:@"addplaylist"].location != NSNotFound ||
+                                     [low rangeOfString:@"newplaylist"].location != NSNotFound ||
+                                     [low rangeOfString:@"createplaylist"].location != NSNotFound);
+                if (!looksLikeAdd) continue;
+                if ([low hasPrefix:@"set"] || [low hasPrefix:@"can"] || [low hasPrefix:@"is"] ||
+                    [low hasPrefix:@"has"] || [low hasPrefix:@"should"] ||
+                    ([low rangeOfString:@"button"].location != NSNotFound && [low rangeOfString:@"action"].location == NSNotFound)) {
+                    continue;
+                }
+                unsigned int nArgs = method_getNumberOfArguments(methods[i]); // 2 = 0 args, 3 = 1 arg (sender)
+                if (nArgs == 2 || nArgs == 3) {
+                    free(methods);
+                    @try {
+                        [[UIApplication sharedApplication] sendAction:sel to:obj from:self forEvent:nil];
+                        return YES;
+                    } @catch (NSException *e) {
+                        return NO;
+                    }
+                }
+            }
+            free(methods);
+        }
+        cls = class_getSuperclass(cls);
+    }
+    return NO;
+}
+
+- (void)triggerAddPlaylistAction {
+    UITableView *stv = self.stockTableView;
+    if (!stv) return;
+
+    UIViewController *vc = CM6FindViewControllerForView(stv);
+    UITabBarController *tbc = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
+    NSUInteger winCntBefore = [[[UIApplication sharedApplication] windows] count];
+    UIViewController *presBefore = tbc ? tbc.presentedViewController : nil;
+    UIViewController *vcPresBefore = vc ? vc.presentedViewController : nil;
+
+    // 1. Check if stockTableView.tableHeaderView contains a button/control
+    if (stv.tableHeaderView && CM6FireControlInTree(stv.tableHeaderView, NO)) {
+        return;
+    }
+
+    // 2. Materialize row 0 in stockTableView and run full UITableView selection sequence
+    NSIndexPath *addIP = nil;
+    NSInteger tvSecs = [stv numberOfSections];
+    for (NSInteger s = 0; s < tvSecs; s++) {
+        if ([stv numberOfRowsInSection:s] > 0) {
+            addIP = [NSIndexPath indexPathForRow:0 inSection:s];
+            break;
+        }
+    }
+    if (addIP) {
+        @try {
+            [stv setContentOffset:CGPointZero animated:NO];
+            [stv layoutIfNeeded];
+        } @catch (NSException *e) {
+        }
+        UITableViewCell *row0Cell = [stv cellForRowAtIndexPath:addIP];
+        if (row0Cell && CM6FireControlInTree(row0Cell, NO)) {
+            return;
+        }
+        [self triggerStockRow:addIP];
+    }
+
+    // 3. Verify if an alert/modal appeared; if not, invoke iPodUI's native IUMediaActionRow / addPlaylist action!
+    __weak CM6PlaylistsOverlayView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CM6PlaylistsOverlayView *ss = weakSelf;
+        if (!ss) return;
+        UITableView *curStv = ss.stockTableView;
+        if (!curStv) return;
+        UIViewController *curVC = CM6FindViewControllerForView(curStv);
+        UITabBarController *curTbc = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
+
+        BOOL didPresent = ([[[UIApplication sharedApplication] windows] count] > winCntBefore ||
+                           (curTbc && curTbc.presentedViewController != presBefore) ||
+                           (curVC && curVC.presentedViewController != vcPresBefore));
+        if (didPresent) return;
+
+        id del = curStv.delegate;
+        id ds = curStv.dataSource;
+        id innerDS = nil;
+        if (ds && [ds respondsToSelector:@selector(dataSource)]) {
+            @try { innerDS = [ds dataSource]; } @catch (NSException *e) {}
+        }
+        if (!innerDS && ds) innerDS = CM6SafeObjectIvar(ds, "_dataSource");
+        id vcDS = nil;
+        if (curVC && [curVC respondsToSelector:@selector(dataSource)]) {
+            @try { vcDS = [(id)curVC dataSource]; } @catch (NSException *e) {}
+        }
+        if (!vcDS && curVC) vcDS = CM6SafeObjectIvar(curVC, "_dataSource");
+
+        // Try performActionForActionRow:animated: on vc/del if actionRows exists
+        NSArray *ar = nil;
+        if (vcDS && [vcDS respondsToSelector:@selector(actionRows)]) {
+            @try { ar = [vcDS actionRows]; } @catch (NSException *e) {}
+        }
+        if ((!ar || ar.count == 0) && innerDS && [innerDS respondsToSelector:@selector(actionRows)]) {
+            @try { ar = [innerDS actionRows]; } @catch (NSException *e) {}
+        }
+        if ((!ar || ar.count == 0) && ds && [ds respondsToSelector:@selector(actionRows)]) {
+            @try { ar = [ds actionRows]; } @catch (NSException *e) {}
+        }
+        if (ar && ar.count > 0) {
+            id r0 = [ar objectAtIndex:0];
+            if (curVC && [curVC respondsToSelector:@selector(performActionForActionRow:animated:)]) {
+                @try {
+                    [curVC performActionForActionRow:r0 animated:YES];
+                    return;
+                } @catch (NSException *e) {}
+            }
+            if (del && [del respondsToSelector:@selector(performActionForActionRow:animated:)]) {
+                @try {
+                    [del performActionForActionRow:r0 animated:YES];
+                    return;
+                } @catch (NSException *e) {}
+            }
+        }
+
+        NSArray *cands = [NSArray arrayWithObjects:
+            curVC ? (id)curVC : (id)[NSNull null],
+            del ? (id)del : (id)[NSNull null],
+            vcDS ? (id)vcDS : (id)[NSNull null],
+            innerDS ? (id)innerDS : (id)[NSNull null],
+            ds ? (id)ds : (id)[NSNull null],
+            nil];
+        for (id c in cands) {
+            if ([ss tryInvokeAddPlaylistSelectorOnObject:c]) return;
+        }
+    });
 }
 
 - (NSIndexPath *)stockIndexPathForPlaylistIndex:(NSUInteger)plIdx {
@@ -6891,7 +7071,7 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.row == 0) {
-        [self triggerStockRow:[NSIndexPath indexPathForRow:0 inSection:0]];
+        [self triggerAddPlaylistAction];
         return;
     }
     NSUInteger plIdx = (NSUInteger)(indexPath.row - 1);
@@ -9036,6 +9216,25 @@ static MPMediaPlaylist *CM6FindPlaylistByName(NSString *name) {
     return nil;
 }
 
+static BOOL CM6IsModalOrPickerController(UIViewController *vc, UINavigationController *nav, UITabBarController *mainTBC) {
+    if (!vc) return YES;
+    if (vc.presentingViewController != nil) return YES;
+    if (nav && nav.presentingViewController != nil) return YES;
+    if (vc.tabBarController && vc.tabBarController.presentingViewController != nil) return YES;
+    if (mainTBC) {
+        if (mainTBC.presentedViewController != nil) return YES;
+        if (vc.tabBarController && vc.tabBarController != mainTBC) return YES;
+    }
+    NSString *cls = NSStringFromClass([vc class]);
+    if (cls && ([cls rangeOfString:@"Picker" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cls rangeOfString:@"MoreConfigure" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cls rangeOfString:@"Edit" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cls rangeOfString:@"Select" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+        return YES;
+    }
+    return NO;
+}
+
 static void CM6AttachSongsOverlayForController(UIViewController *vc) {
     if (!vc || !vc.view) return;
     if ([vc isKindOfClass:[UITabBarController class]] ||
@@ -9045,14 +9244,15 @@ static void CM6AttachSongsOverlayForController(UIViewController *vc) {
         return;
     }
 
-    NSString *vcCls = NSStringFromClass([vc class]);
-    if (vcCls && [vcCls rangeOfString:@"MoreConfigure" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+    UITabBarController *mainTBC = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
+    UINavigationController *nav = vc.navigationController;
+    if (CM6IsModalOrPickerController(vc, nav, mainTBC)) {
         return;
     }
 
-    UINavigationController *nav = vc.navigationController;
+    NSString *vcCls = NSStringFromClass([vc class]);
     UITabBarController *tbc = vc.tabBarController;
-    if (!tbc && gCM6MiniPlayerBar) tbc = gCM6MiniPlayerBar.ownerTabBarController;
+    if (!tbc) tbc = mainTBC;
     if (!nav && tbc && [tbc.selectedViewController isKindOfClass:[UINavigationController class]]) {
         nav = (UINavigationController *)tbc.selectedViewController;
     }
@@ -9076,6 +9276,13 @@ static void CM6AttachSongsOverlayForController(UIViewController *vc) {
     UITableView *stockTV = CM6FindStockTableViewInView(vc.view);
     if (!stockTV || !stockTV.superview) return;
     if (stockTV.frame.size.height < 180.0f) return;
+    if (vc.isEditing || stockTV.isEditing) {
+        CM6SongsOverlayView *curSg = objc_getAssociatedObject(stockTV, &kCM6SongsOverlayKey);
+        if (curSg) curSg.hidden = YES;
+        CM6PlaylistsOverlayView *curPl = objc_getAssociatedObject(stockTV, &kCM6PlaylistsOverlayKey);
+        if (curPl) curPl.hidden = YES;
+        return;
+    }
 
     // ---- BRANCH 1: Playlists Root Tab ("DS bai hat" / "Playlists") ----
     BOOL isPlaylistsRoot = isAtTabRoot &&
@@ -9102,7 +9309,9 @@ static void CM6AttachSongsOverlayForController(UIViewController *vc) {
         if ([stockTV.superview.subviews lastObject] != plOv) {
             [stockTV.superview bringSubviewToFront:plOv];
         }
-        [plOv reloadPlaylistsIfNeeded:NO];
+        NSInteger livePlRows = [plOv stockVisiblePlaylistRowCount];
+        BOOL plCountChanged = (livePlRows >= 0 && plOv.playlists && livePlRows != (NSInteger)plOv.playlists.count);
+        [plOv reloadPlaylistsIfNeeded:plCountChanged];
         return;
     }
 
@@ -9202,6 +9411,8 @@ static void CM6AttachSongsOverlayForController(UIViewController *vc) {
                                (oldPID != nil && newPID != nil && ![oldPID isEqual:newPID]);
         if (playlistChanged) {
             [ov configureForPlaylist:matchedPlaylist];
+            needForceReload = YES;
+        } else if (matchedPlaylist && ov.allEntries && matchedPlaylist.count != ov.allEntries.count) {
             needForceReload = YES;
         }
         if (ov.superview != stockTV.superview) {
