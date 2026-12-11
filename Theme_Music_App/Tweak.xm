@@ -1,20 +1,17 @@
-// ClassicMusic6 v2.2.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
+// ClassicMusic6 v2.3.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
 // Built on the proven v1.1.0 in-process MPAVController foundation (zero crash, zero IPC deadlock, low RAM)
 // Target: iPhone 4S (armv7, iOS 6.1.3, 320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod | ARC
 // Zero Obj-C literals | Zero Obj-C subscripting | Zero iOS 7+ APIs | Unix LF only
 //
-// v2.2.0 Key Improvements:
-//   1. Silky 60fps Lyrics Toggle: pre-measures all lyric line heights incrementally on idle runloop
-//      slices after load, disables PowerVR offscreen group-opacity FBO, removes active-line transform
-//      re-rasterization, and fades dimBackdrop + tableView directly for zero-stutter reveal.
-//   2. 4-Layer Guaranteed Related Track Playback in Now Playing Info ("Bai khac cua <Artist>"):
-//      works even when launched from a Playlist without ever opening the Songs tab (native album row
-//      -> O(1) active feeder jump -> direct MPMediaQueryQueueFeeder reload -> lazy Songs tab fallback),
-//      plus crisp flat blue vector play triangle replacing iOS 6 emoji box.
-//   3. Fixed Playlist "Xoa" 3-Option Action Menu: tapping "Xoa" now presents a clean native iOS 6
-//      UIActionSheet with "Xoa bai hat" (inline delete mode with album art intact + Done button),
-//      "Chinh sua danh sach" (native iOS 6 Edit mode with guaranteed Done return & zero blank screen),
-//      and "Xoa danh sach" (deletes the playlist cleanly via IUPlaylistsDataSource & pops back).
+// v2.3.0 Key Improvements:
+//   1. Modern-Meets-Classic Pearl-Silver New Playlist Alert: smooth 11pt pearl-gradient card with
+//      fast shadowPath depth, hides ALL stock black bezel UIImageViews behind the text field, and
+//      uses UIImageResizingModeStretch buttons eliminating every tiled horizontal bottom stripe.
+//   2. Enhanced Add-Songs Picker ("Them bai hat vao ..."): adds full 40x40pt album artwork, silver
+//      Search bar, viewport-pinned right-edge A-Z quick index, and live "+" / blue checkmark badges!
+//   3. Dual Distinct Playlist Buttons (White "Sua" + Grey "Xoa"): White "Sua" opens Add New Songs
+//      (auto-triggers native "+" picker & auto-returns refreshed!) or Reorder Tracks; Grey "Xoa"
+//      handles Remove Songs (inline album-art delete) and Delete Playlist cleanly.
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -1118,36 +1115,50 @@ static UIImage *CM6ChevronIconImage(void) {
     return img;
 }
 
-static UIImage *CM6AlertBtnBgImage(BOOL isPrimary, BOOL pressed) {
-    static UIImage *cache[4] = { nil, nil, nil, nil };
-    NSInteger idx = (isPrimary ? 2 : 0) + (pressed ? 1 : 0);
+// style: 0 = Crisp White (Cancel / Edit), 1 = Classic Grey (Delete), 2 = Satin Graphite (Save/Primary)
+// Uses UIImageResizingModeStretch so taller buttons NEVER tile into horizontal bottom stripes!
+static UIImage *CM6StyledButtonBgImage(int style, BOOL pressed) {
+    static UIImage *cache[6] = { nil, nil, nil, nil, nil, nil };
+    int clampedStyle = (style < 0 || style > 2) ? 0 : style;
+    int idx = clampedStyle * 2 + (pressed ? 1 : 0);
     if (cache[idx]) return cache[idx];
 
-    CGSize sz = CGSizeMake(24.0f, 38.0f);
+    CGSize sz = CGSizeMake(28.0f, 44.0f);
     UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     CGRect r = CGRectInset(CGRectMake(0.0f, 0.0f, sz.width, sz.height), 0.75f, 0.75f);
-    UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:4.0f];
+    UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:7.0f];
 
     CGContextSaveGState(ctx);
     [pill addClip];
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGFloat comps[8];
-    if (isPrimary) {
+    if (clampedStyle == 2) {
+        // Satin Graphite (Save / Primary)
         if (!pressed) {
-            comps[0] = 0.27f; comps[1] = 0.29f; comps[2] = 0.33f; comps[3] = 1.0f;
-            comps[4] = 0.16f; comps[5] = 0.17f; comps[6] = 0.20f; comps[7] = 1.0f;
+            comps[0] = 0.255f; comps[1] = 0.282f; comps[2] = 0.329f; comps[3] = 1.0f;
+            comps[4] = 0.155f; comps[5] = 0.173f; comps[6] = 0.208f; comps[7] = 1.0f;
         } else {
-            comps[0] = 0.14f; comps[1] = 0.15f; comps[2] = 0.18f; comps[3] = 1.0f;
-            comps[4] = 0.22f; comps[5] = 0.24f; comps[6] = 0.28f; comps[7] = 1.0f;
+            comps[0] = 0.130f; comps[1] = 0.145f; comps[2] = 0.175f; comps[3] = 1.0f;
+            comps[4] = 0.205f; comps[5] = 0.225f; comps[6] = 0.265f; comps[7] = 1.0f;
+        }
+    } else if (clampedStyle == 1) {
+        // Classic Matte Grey (Delete)
+        if (!pressed) {
+            comps[0] = 0.878f; comps[1] = 0.894f; comps[2] = 0.918f; comps[3] = 1.0f;
+            comps[4] = 0.788f; comps[5] = 0.812f; comps[6] = 0.847f; comps[7] = 1.0f;
+        } else {
+            comps[0] = 0.735f; comps[1] = 0.760f; comps[2] = 0.798f; comps[3] = 1.0f;
+            comps[4] = 0.815f; comps[5] = 0.836f; comps[6] = 0.868f; comps[7] = 1.0f;
         }
     } else {
+        // Crisp Pearl White (Cancel / Edit)
         if (!pressed) {
-            comps[0] = 0.95f; comps[1] = 0.955f; comps[2] = 0.965f; comps[3] = 1.0f;
-            comps[4] = 0.83f; comps[5] = 0.840f; comps[6] = 0.860f; comps[7] = 1.0f;
+            comps[0] = 1.000f; comps[1] = 1.000f; comps[2] = 1.000f; comps[3] = 1.0f;
+            comps[4] = 0.935f; comps[5] = 0.943f; comps[6] = 0.955f; comps[7] = 1.0f;
         } else {
-            comps[0] = 0.76f; comps[1] = 0.78f; comps[2] = 0.81f; comps[3] = 1.0f;
-            comps[4] = 0.85f; comps[5] = 0.865f; comps[6] = 0.89f; comps[7] = 1.0f;
+            comps[0] = 0.875f; comps[1] = 0.888f; comps[2] = 0.908f; comps[3] = 1.0f;
+            comps[4] = 0.925f; comps[5] = 0.935f; comps[6] = 0.950f; comps[7] = 1.0f;
         }
     }
     CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
@@ -1155,18 +1166,72 @@ static UIImage *CM6AlertBtnBgImage(BOOL isPrimary, BOOL pressed) {
     CGGradientRelease(grad);
     CGColorSpaceRelease(cs);
 
-    [[UIColor colorWithWhite:1.0f alpha:(isPrimary ? 0.18f : 0.72f)] setFill];
+    // Subtle 1px top specular highlight for classic tactile polish (contained inside top cap)
+    [[UIColor colorWithWhite:1.0f alpha:(clampedStyle == 2 ? 0.14f : 0.85f)] setFill];
     CGContextFillRect(ctx, CGRectMake(r.origin.x, r.origin.y, r.size.width, 1.0f));
     CGContextRestoreGState(ctx);
 
-    [[UIColor colorWithWhite:(isPrimary ? 0.10f : 0.54f) alpha:0.90f] setStroke];
-    pill.lineWidth = 0.75f;
+    UIColor *borderCol = (clampedStyle == 2)
+        ? [UIColor colorWithRed:0.11f green:0.13f blue:0.16f alpha:0.95f]
+        : ((clampedStyle == 1)
+            ? [UIColor colorWithRed:0.61f green:0.64f blue:0.69f alpha:0.95f]
+            : [UIColor colorWithRed:0.74f green:0.77f blue:0.81f alpha:0.95f]);
+    [borderCol setStroke];
+    pill.lineWidth = 0.85f;
     [pill stroke];
 
     UIImage *raw = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
-    cache[idx] = [raw resizableImageWithCapInsets:UIEdgeInsetsMake(8.0f, 7.0f, 8.0f, 7.0f)];
+    UIEdgeInsets caps = UIEdgeInsetsMake(9.0f, 9.0f, 9.0f, 9.0f);
+    if ([raw respondsToSelector:@selector(resizableImageWithCapInsets:resizingMode:)]) {
+        cache[idx] = [raw resizableImageWithCapInsets:caps resizingMode:UIImageResizingModeStretch];
+    } else {
+        cache[idx] = [raw resizableImageWithCapInsets:caps];
+    }
     return cache[idx];
+}
+
+static UIImage *CM6AlertCardBgImage(void) {
+    static UIImage *img = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        CGSize sz = CGSizeMake(36.0f, 120.0f);
+        UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        CGRect r = CGRectInset(CGRectMake(0.0f, 0.0f, sz.width, sz.height), 0.75f, 0.75f);
+        UIBezierPath *cardPath = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:11.0f];
+
+        CGContextSaveGState(ctx);
+        [cardPath addClip];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[8] = {
+            0.988f, 0.990f, 0.995f, 0.985f,
+            0.918f, 0.927f, 0.942f, 0.985f
+        };
+        CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
+        CGContextDrawLinearGradient(ctx, grad, CGPointMake(0.0f, r.origin.y), CGPointMake(0.0f, CGRectGetMaxY(r)), 0);
+        CGGradientRelease(grad);
+        CGColorSpaceRelease(cs);
+
+        // Soft top glass edge (classic + modern blend)
+        [[UIColor colorWithWhite:1.0f alpha:0.92f] setFill];
+        CGContextFillRect(ctx, CGRectMake(r.origin.x, r.origin.y, r.size.width, 1.2f));
+        CGContextRestoreGState(ctx);
+
+        [[UIColor colorWithRed:0.60f green:0.63f blue:0.68f alpha:0.92f] setStroke];
+        cardPath.lineWidth = 0.9f;
+        [cardPath stroke];
+
+        UIImage *raw = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        UIEdgeInsets caps = UIEdgeInsetsMake(16.0f, 16.0f, 16.0f, 16.0f);
+        if ([raw respondsToSelector:@selector(resizableImageWithCapInsets:resizingMode:)]) {
+            img = [raw resizableImageWithCapInsets:caps resizingMode:UIImageResizingModeStretch];
+        } else {
+            img = [raw resizableImageWithCapInsets:caps];
+        }
+    });
+    return img;
 }
 
 static UIImage *CM6SectionHeaderBgImage(void) {
@@ -5797,14 +5862,18 @@ static MPMediaPlaylist *CM6FindPlaylistByPersistentID(NSNumber *pid) {
 @end
 
 static char kCM6SavedRightBarBtnKey;
+static char kCM6AutoFinishEditKey;
 
 @interface CM6SongsOverlayView : UIView <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate, UIActionSheetDelegate>
 @property (nonatomic, weak) UITableView *stockTableView;
 @property (nonatomic, strong) MPMediaPlaylist *targetPlaylist;
+@property (nonatomic, assign) BOOL isPickerMode;
+@property (nonatomic, strong) NSMutableSet *pickedPIDKeys;
 @property (nonatomic, strong) UIView *playlistBannerView;
 @property (nonatomic, strong) UIImageView *playlistBannerArt;
 @property (nonatomic, strong) UILabel *playlistBannerTitle;
 @property (nonatomic, strong) UILabel *playlistBannerSub;
+@property (nonatomic, strong) UIButton *playlistEditBtn;
 @property (nonatomic, strong) UIButton *playlistDeleteBtn;
 @property (nonatomic, assign) BOOL playlistEditable;
 @property (nonatomic, assign) BOOL suppressHideForInlineDelete;
@@ -5825,6 +5894,7 @@ static char kCM6SavedRightBarBtnKey;
 @property (nonatomic, assign) BOOL isLoadingData;
 @property (nonatomic, copy) NSString *currentPlayingPID;
 - (void)configureForPlaylist:(MPMediaPlaylist *)playlist;
+- (void)configureForPickerWithPrompt:(NSString *)prompt;
 - (void)reloadSongsIfNeeded:(BOOL)force;
 - (void)refreshNowPlayingHighlight;
 - (void)triggerShuffleAll;
@@ -5988,14 +6058,29 @@ static char kCM6SavedRightBarBtnKey;
             [banner addSubview:sLbl];
             self.playlistBannerSub = sLbl;
 
+            UIButton *editBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+            editBtn.frame = CGRectMake(w - 108.0f, 17.0f, 46.0f, 28.0f);
+            editBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+            [editBtn setBackgroundImage:CM6StyledButtonBgImage(0, NO) forState:UIControlStateNormal];
+            [editBtn setBackgroundImage:CM6StyledButtonBgImage(0, YES) forState:UIControlStateHighlighted];
+            [editBtn setTitle:(CM6IsVietnamese() ? @"S\u1eeda" : @"Edit") forState:UIControlStateNormal];
+            [editBtn setTitleColor:[UIColor colorWithRed:0.16f green:0.18f blue:0.22f alpha:1.0f] forState:UIControlStateNormal];
+            [editBtn setTitleShadowColor:[UIColor colorWithWhite:1.0f alpha:0.90f] forState:UIControlStateNormal];
+            editBtn.titleLabel.font = CM6ThemeTitleFont(12.0f);
+            editBtn.titleLabel.shadowOffset = CGSizeMake(0.0f, 0.5f);
+            [editBtn addTarget:self action:@selector(onPlaylistEditTapped) forControlEvents:UIControlEventTouchUpInside];
+            editBtn.hidden = YES;
+            [banner addSubview:editBtn];
+            self.playlistEditBtn = editBtn;
+
             UIButton *delBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-            delBtn.frame = CGRectMake(w - 60.0f, 17.0f, 50.0f, 28.0f);
+            delBtn.frame = CGRectMake(w - 56.0f, 17.0f, 46.0f, 28.0f);
             delBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-            [delBtn setBackgroundImage:CM6AlertBtnBgImage(NO, NO) forState:UIControlStateNormal];
-            [delBtn setBackgroundImage:CM6AlertBtnBgImage(NO, YES) forState:UIControlStateHighlighted];
+            [delBtn setBackgroundImage:CM6StyledButtonBgImage(1, NO) forState:UIControlStateNormal];
+            [delBtn setBackgroundImage:CM6StyledButtonBgImage(1, YES) forState:UIControlStateHighlighted];
             [delBtn setTitle:(CM6IsVietnamese() ? @"X\u00f3a" : @"Delete") forState:UIControlStateNormal];
             [delBtn setTitleColor:CM6ThemeTitleColor() forState:UIControlStateNormal];
-            [delBtn setTitleShadowColor:[UIColor colorWithWhite:1.0f alpha:0.85f] forState:UIControlStateNormal];
+            [delBtn setTitleShadowColor:[UIColor colorWithWhite:1.0f alpha:0.80f] forState:UIControlStateNormal];
             delBtn.titleLabel.font = CM6ThemeTitleFont(12.0f);
             delBtn.titleLabel.shadowOffset = CGSizeMake(0.0f, 0.5f);
             [delBtn addTarget:self action:@selector(onPlaylistDeleteTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -6010,9 +6095,10 @@ static char kCM6SavedRightBarBtnKey;
         if (!isEditable && self.tableView.isEditing) {
             [self setInlineEditMode:NO];
         }
+        self.playlistEditBtn.hidden = (!isEditable || self.tableView.isEditing);
         self.playlistDeleteBtn.hidden = !isEditable;
         CGFloat bw = MAX(320.0f, self.playlistBannerView.bounds.size.width);
-        CGFloat textRight = isEditable ? (bw - 68.0f) : (bw - 12.0f);
+        CGFloat textRight = isEditable ? (bw - 116.0f) : (bw - 12.0f);
         self.playlistBannerTitle.frame = CGRectMake(66.0f, 11.0f, MAX(80.0f, textRight - 66.0f), 22.0f);
         self.playlistBannerSub.frame = CGRectMake(66.0f, 34.0f, MAX(80.0f, textRight - 66.0f), 16.0f);
 
@@ -6036,6 +6122,48 @@ static char kCM6SavedRightBarBtnKey;
         }
         self.playlistEditable = NO;
         self.tableView.tableHeaderView = nil;
+    }
+}
+
+- (void)configureForPickerWithPrompt:(NSString *)prompt {
+    self.isPickerMode = YES;
+    self.targetPlaylist = nil;
+    self.playlistEditable = NO;
+    self.tableView.tableHeaderView = nil;
+    if (!self.pickedPIDKeys) {
+        self.pickedPIDKeys = [NSMutableSet set];
+    }
+    // Pre-mark songs already inside the destination playlist if its name appears in prompt (e.g. "Them bai hat vao “A”.")
+    if (prompt.length > 0 && self.pickedPIDKeys.count == 0) {
+        NSString *plName = nil;
+        NSRange q1 = [prompt rangeOfString:@"\u201C"];
+        NSRange q2 = [prompt rangeOfString:@"\u201D"];
+        if (q1.location != NSNotFound && q2.location != NSNotFound && q2.location > q1.location + 1) {
+            plName = [prompt substringWithRange:NSMakeRange(q1.location + 1, q2.location - q1.location - 1)];
+        } else {
+            NSRange a1 = [prompt rangeOfString:@"\""];
+            if (a1.location != NSNotFound && a1.location + 1 < prompt.length) {
+                NSRange a2 = [prompt rangeOfString:@"\"" options:0 range:NSMakeRange(a1.location + 1, prompt.length - a1.location - 1)];
+                if (a2.location != NSNotFound && a2.location > a1.location + 1) {
+                    plName = [prompt substringWithRange:NSMakeRange(a1.location + 1, a2.location - a1.location - 1)];
+                }
+            }
+        }
+        if (plName.length > 0) {
+            @try {
+                MPMediaQuery *pq = [MPMediaQuery playlistsQuery];
+                for (MPMediaPlaylist *pl in [pq collections]) {
+                    id nObj = [pl valueForProperty:MPMediaPlaylistPropertyName];
+                    if ([nObj isKindOfClass:[NSString class]] && [(NSString *)nObj caseInsensitiveCompare:plName] == NSOrderedSame) {
+                        for (MPMediaItem *it in pl.items) {
+                            id pObj = [it valueForProperty:MPMediaItemPropertyPersistentID];
+                            if (pObj) [self.pickedPIDKeys addObject:[NSString stringWithFormat:@"%@", pObj]];
+                        }
+                        break;
+                    }
+                }
+            } @catch (NSException *e) {}
+        }
     }
 }
 
@@ -6087,10 +6215,17 @@ static char kCM6SavedRightBarBtnKey;
         [self.tableView setEditing:editing animated:YES];
     }
     BOOL vi = CM6IsVietnamese();
+    if (self.playlistEditBtn) {
+        self.playlistEditBtn.hidden = (editing || !self.playlistEditable);
+    }
     if (editing) {
+        [self.playlistDeleteBtn setBackgroundImage:CM6StyledButtonBgImage(0, NO) forState:UIControlStateNormal];
+        [self.playlistDeleteBtn setBackgroundImage:CM6StyledButtonBgImage(0, YES) forState:UIControlStateHighlighted];
         [self.playlistDeleteBtn setTitle:(vi ? @"Xong" : @"Done") forState:UIControlStateNormal];
         [self.playlistDeleteBtn setTitleColor:CM6ThemeActiveBlueColor() forState:UIControlStateNormal];
     } else {
+        [self.playlistDeleteBtn setBackgroundImage:CM6StyledButtonBgImage(1, NO) forState:UIControlStateNormal];
+        [self.playlistDeleteBtn setBackgroundImage:CM6StyledButtonBgImage(1, YES) forState:UIControlStateHighlighted];
         [self.playlistDeleteBtn setTitle:(vi ? @"X\u00f3a" : @"Delete") forState:UIControlStateNormal];
         [self.playlistDeleteBtn setTitleColor:CM6ThemeTitleColor() forState:UIControlStateNormal];
     }
@@ -6101,6 +6236,40 @@ static char kCM6SavedRightBarBtnKey;
         if (!cell || ![cell.reuseIdentifier isEqualToString:@"CM6SongRowCell"]) continue;
         CM6SongEntry *entry = [self entryForIndexPath:ip];
         [self updateActiveStyleOnCell:cell isPlaying:(entry && self.currentPlayingPID.length > 0 && [entry.pidKey isEqualToString:self.currentPlayingPID])];
+    }
+}
+
+- (void)onPlaylistEditTapped {
+    if (!self.targetPlaylist) return;
+    if (self.tableView.isEditing) {
+        [self setInlineEditMode:NO];
+    }
+    BOOL vi = CM6IsVietnamese();
+    id nameObj = [self.targetPlaylist valueForProperty:MPMediaPlaylistPropertyName];
+    NSString *plName = ([nameObj isKindOfClass:[NSString class]] && [(NSString *)nameObj length] > 0)
+        ? (NSString *)nameObj
+        : (vi ? @"Danh s\u00e1ch ph\u00e1t" : @"Playlist");
+
+    NSString *title = vi
+        ? [NSString stringWithFormat:@"Ch\u1ec9nh s\u1eeda \"%@\"", plName]
+        : [NSString stringWithFormat:@"Edit \"%@\"", plName];
+    NSString *addTitle = vi ? @"Th\u00eam b\u00e0i h\u00e1t m\u1edbi" : @"Add Songs";
+    NSString *reorderTitle = vi ? @"S\u1eafp x\u1ebfp & S\u1eeda th\u1ee9 t\u1ef1" : @"Reorder Tracks";
+    NSString *cancelTitle = vi ? @"H\u1ee7y" : @"Cancel";
+
+    UIActionSheet *sheet = [[UIActionSheet alloc] initWithTitle:title
+                                                       delegate:self
+                                              cancelButtonTitle:nil
+                                         destructiveButtonTitle:nil
+                                              otherButtonTitles:addTitle, reorderTitle, nil];
+    sheet.tag = 1;
+    sheet.cancelButtonIndex = [sheet addButtonWithTitle:cancelTitle];
+
+    UITabBarController *tbc = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
+    if (tbc && tbc.tabBar) {
+        [sheet showFromTabBar:tbc.tabBar];
+    } else {
+        [sheet showInView:self];
     }
 }
 
@@ -6118,18 +6287,18 @@ static char kCM6SavedRightBarBtnKey;
         : (vi ? @"Danh s\u00e1ch ph\u00e1t" : @"Playlist");
 
     NSString *title = vi
-        ? [NSString stringWithFormat:@"T\u00f9y ch\u1ecdn \"%@\"", plName]
-        : [NSString stringWithFormat:@"\"%@\" Options", plName];
+        ? [NSString stringWithFormat:@"X\u00f3a trong \"%@\"", plName]
+        : [NSString stringWithFormat:@"Delete in \"%@\"", plName];
     NSString *delPlaylistTitle = vi ? @"X\u00f3a danh s\u00e1ch" : @"Delete Playlist";
     NSString *delSongsTitle = vi ? @"X\u00f3a b\u00e0i h\u00e1t" : @"Remove Songs";
-    NSString *editPlaylistTitle = vi ? @"Ch\u1ec9nh s\u1eeda danh s\u00e1ch" : @"Edit Playlist";
     NSString *cancelTitle = vi ? @"H\u1ee7y" : @"Cancel";
 
     UIActionSheet *sheet = [[UIActionSheet alloc] initWithTitle:title
                                                        delegate:self
                                               cancelButtonTitle:nil
                                          destructiveButtonTitle:delPlaylistTitle
-                                              otherButtonTitles:delSongsTitle, editPlaylistTitle, nil];
+                                              otherButtonTitles:delSongsTitle, nil];
+    sheet.tag = 2;
     sheet.cancelButtonIndex = [sheet addButtonWithTitle:cancelTitle];
 
     UITabBarController *tbc = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
@@ -6140,10 +6309,81 @@ static char kCM6SavedRightBarBtnKey;
     }
 }
 
+- (BOOL)tryInvokeAddTracksSelectorOnObject:(id)obj {
+    if (!obj || obj == [NSNull null]) return NO;
+    Class cls = [obj class];
+    for (int depth = 0; depth < 6 && cls != Nil && cls != [UIViewController class] && cls != [NSObject class]; depth++) {
+        unsigned int mCount = 0;
+        Method *methods = class_copyMethodList(cls, &mCount);
+        if (methods != NULL) {
+            for (unsigned int i = 0; i < mCount; i++) {
+                SEL sel = method_getName(methods[i]);
+                NSString *sName = NSStringFromSelector(sel);
+                if (!sName) continue;
+                NSString *low = [sName lowercaseString];
+                BOOL looksLikeAdd = ([low rangeOfString:@"addtracks"].location != NSNotFound ||
+                                     [low rangeOfString:@"addsongs"].location != NSNotFound ||
+                                     [low rangeOfString:@"additems"].location != NSNotFound ||
+                                     [low rangeOfString:@"addmedia"].location != NSNotFound ||
+                                     [low rangeOfString:@"addbuttonaction"].location != NSNotFound ||
+                                     [low rangeOfString:@"_addaction"].location != NSNotFound);
+                if (!looksLikeAdd) continue;
+                if ([low hasPrefix:@"set"] || [low hasPrefix:@"can"] || [low hasPrefix:@"is"] ||
+                    [low hasPrefix:@"has"] || [low hasPrefix:@"should"]) {
+                    continue;
+                }
+                unsigned int nArgs = method_getNumberOfArguments(methods[i]);
+                if (nArgs == 2 || nArgs == 3) {
+                    free(methods);
+                    @try {
+                        [[UIApplication sharedApplication] sendAction:sel to:obj from:self forEvent:nil];
+                        return YES;
+                    } @catch (NSException *e) {
+                        return NO;
+                    }
+                }
+            }
+            free(methods);
+        }
+        cls = class_getSuperclass(cls);
+    }
+    return NO;
+}
+
+- (void)triggerAddSongsToPlaylist {
+    UITableView *stv = self.stockTableView;
+    UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
+    if (!stv || !vc) return;
+
+    // 1. Try direct native Add Songs selector on controller / delegate / dataSource first
+    id del = stv.delegate;
+    id ds = stv.dataSource;
+    id vcDS = nil;
+    if ([vc respondsToSelector:@selector(dataSource)]) {
+        @try { vcDS = [(id)vc dataSource]; } @catch (NSException *e) {}
+    }
+    NSArray *cands = [NSArray arrayWithObjects:
+        vc,
+        del ? (id)del : (id)[NSNull null],
+        vcDS ? (id)vcDS : (id)[NSNull null],
+        ds ? (id)ds : (id)[NSNull null],
+        nil];
+    for (id c in cands) {
+        if ([self tryInvokeAddTracksSelectorOnObject:c]) {
+            return;
+        }
+    }
+
+    // 2. Native iOS 6 path: enter editing mode so iOS 6 creates the "+" leftBarButtonItem, then auto-fire "+"!
+    objc_setAssociatedObject(vc, &kCM6AutoFinishEditKey, [NSNumber numberWithBool:YES], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self triggerNativePlaylistEditModeAutoOpenAdd:YES];
+}
+
 - (void)onTempNativeEditDoneTapped:(id)sender {
     UITableView *stv = self.stockTableView;
     UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
     if (vc) {
+        objc_setAssociatedObject(vc, &kCM6AutoFinishEditKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         UIBarButtonItem *origRight = objc_getAssociatedObject(vc, &kCM6SavedRightBarBtnKey);
         if (origRight) {
             vc.navigationItem.rightBarButtonItem = origRight;
@@ -6153,7 +6393,7 @@ static char kCM6SavedRightBarBtnKey;
     }
 }
 
-- (void)triggerNativePlaylistEditMode {
+- (void)triggerNativePlaylistEditModeAutoOpenAdd:(BOOL)autoOpenAdd {
     UITableView *stv = self.stockTableView;
     UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
     if (!stv || !vc) {
@@ -6176,7 +6416,7 @@ static char kCM6SavedRightBarBtnKey;
         } @catch (NSException *e) {}
     }
 
-    // 3. Verify after 0.14s: NEVER leave user stuck on a blank stock screen!
+    // 3. Verify after 0.14s: auto-fire "+" if requested, guarantee Done button, NEVER leave blank screen!
     __weak CM6SongsOverlayView *weakSelf = self;
     __weak UIViewController *weakVC = vc;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -6202,8 +6442,18 @@ static char kCM6SavedRightBarBtnKey;
                                                                            action:@selector(onTempNativeEditDoneTapped:)];
                 svc.navigationItem.rightBarButtonItem = doneBtn;
             }
+            if (autoOpenAdd && svc.presentedViewController == nil) {
+                UIBarButtonItem *lb = svc.navigationItem.leftBarButtonItem;
+                if (lb && lb.target && lb.action) {
+                    @try {
+                        [[UIApplication sharedApplication] sendAction:lb.action to:lb.target from:lb forEvent:nil];
+                    } @catch (NSException *e) {}
+                } else if (lb && lb.customView) {
+                    CM6FireControlInTree(lb.customView, NO);
+                }
+            }
         } else {
-            // Native edit didn't engage -> keep our overlay visible & enter smooth inline editing!
+            objc_setAssociatedObject(svc, &kCM6AutoFinishEditKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             ss.hidden = NO;
             [ss setInlineEditMode:YES];
         }
@@ -6251,23 +6501,28 @@ static char kCM6SavedRightBarBtnKey;
     }
 }
 
-#pragma mark - UIActionSheetDelegate (Playlist Options)
+#pragma mark - UIActionSheetDelegate (Playlist Edit & Delete Options)
 
 - (void)actionSheet:(UIActionSheet *)actionSheet clickedButtonAtIndex:(NSInteger)buttonIndex {
     if (buttonIndex == actionSheet.cancelButtonIndex) return;
+    if (actionSheet.tag == 1) {
+        // Edit Sheet ("Sua")
+        if (buttonIndex == 0) {
+            [self triggerAddSongsToPlaylist];
+        } else if (buttonIndex == 1) {
+            [self triggerNativePlaylistEditModeAutoOpenAdd:NO];
+        }
+        return;
+    }
+    // Delete Sheet ("Xoa")
     if (buttonIndex == actionSheet.destructiveButtonIndex) {
-        // "Xoa danh sach" (Delete Playlist)
         [self performDeleteCurrentPlaylist];
         return;
     }
     NSInteger offset = (actionSheet.destructiveButtonIndex >= 0) ? 1 : 0;
     NSInteger choice = buttonIndex - offset;
     if (choice == 0) {
-        // "Xoa bai hat" (Remove Songs inline with album art intact!)
         [self setInlineEditMode:YES];
-    } else if (choice == 1) {
-        // "Chinh sua danh sach" (Native Edit Playlist: add songs / reorder)
-        [self triggerNativePlaylistEditMode];
     }
 }
 
@@ -6423,8 +6678,8 @@ static char kCM6SavedRightBarBtnKey;
         }
         return nil;
     }
-    if (ip.section == 0) return nil; // Shuffle row
-    NSUInteger secIdx = (NSUInteger)(ip.section - 1);
+    if (!self.isPickerMode && ip.section == 0) return nil; // Shuffle row
+    NSUInteger secIdx = (NSUInteger)(ip.section - (self.isPickerMode ? 0 : 1));
     if (secIdx >= self.sections.count) return nil;
     CM6SongSection *sec = [self.sections objectAtIndex:secIdx];
     if (ip.row >= 0 && ip.row < (NSInteger)sec.entries.count) {
@@ -6541,9 +6796,18 @@ static char kCM6SavedRightBarBtnKey;
     UITableView *stv = self.stockTableView;
     if (!stv || !stockIP) return;
     id del = stv.delegate;
+    if (del && [del respondsToSelector:@selector(tableView:willSelectRowAtIndexPath:)]) {
+        @try {
+            NSIndexPath *resolved = [del tableView:stv willSelectRowAtIndexPath:stockIP];
+            if (resolved) stockIP = resolved;
+        } @catch (NSException *e) {
+        }
+    }
     if (del && [del respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
         @try {
+            [stv selectRowAtIndexPath:stockIP animated:NO scrollPosition:UITableViewScrollPositionNone];
             [del tableView:stv didSelectRowAtIndexPath:stockIP];
+            [stv deselectRowAtIndexPath:stockIP animated:NO];
         } @catch (NSException *e) {
         }
     }
@@ -6576,14 +6840,17 @@ static char kCM6SavedRightBarBtnKey;
     UILabel *tLbl = (UILabel *)[cell.contentView viewWithTag:812];
     UILabel *sLbl = (UILabel *)[cell.contentView viewWithTag:813];
     UIImageView *spk = (UIImageView *)[cell.contentView viewWithTag:814];
+    UILabel *pickBadge = (UILabel *)[cell.contentView viewWithTag:816];
+    UIImageView *art = (UIImageView *)[cell.contentView viewWithTag:811];
 
     CGFloat tableW = MAX(280.0f, self.tableView.bounds.size.width);
     CGFloat w = self.tableView.isEditing ? MAX(220.0f, tableW - 38.0f) : tableW;
     BOOL hasIndexBar = (!self.isSearching && !self.isSearchEditing && !self.tableView.isEditing && self.sectionIndexTitles && self.sectionIndexTitles.count >= 2);
     CGFloat indexReserve = hasIndexBar ? 20.0f : 10.0f;
-    CGFloat spkX = w - indexReserve - 15.0f;
+    CGFloat spkX = w - indexReserve - 16.0f;
     CGFloat textX = 55.0f;
-    CGFloat rightEdge = isPlaying ? (spkX - 6.0f) : (w - indexReserve - 4.0f);
+    BOOL hasRightAccessory = (self.isPickerMode || isPlaying);
+    CGFloat rightEdge = hasRightAccessory ? (spkX - 6.0f) : (w - indexReserve - 4.0f);
     CGFloat textW = MAX(80.0f, rightEdge - textX);
 
     if (titleClip) {
@@ -6594,18 +6861,28 @@ static char kCM6SavedRightBarBtnKey;
     }
     if (spk) {
         spk.frame = CGRectMake(spkX, 18.0f, 14.0f, 14.0f);
-        spk.hidden = !isPlaying;
+        spk.hidden = (self.isPickerMode || !isPlaying);
+    }
+    if (pickBadge) {
+        pickBadge.frame = CGRectMake(spkX - 4.0f, 13.0f, 22.0f, 24.0f);
+        pickBadge.hidden = !self.isPickerMode;
+    }
+    if (!self.isPickerMode) {
+        if (tLbl) tLbl.alpha = 1.0f;
+        if (sLbl) sLbl.alpha = 1.0f;
+        if (art) art.alpha = 1.0f;
     }
     if (tLbl) {
         [tLbl.layer removeAnimationForKey:@"cm6Marquee"];
-        tLbl.textColor = isPlaying ? CM6ThemeActiveBlueColor() : CM6ThemeTitleColor();
+        BOOL activeVisual = (!self.isPickerMode && isPlaying);
+        tLbl.textColor = activeVisual ? CM6ThemeActiveBlueColor() : CM6ThemeTitleColor();
 
         CGFloat fullW = 0.0f;
-        if (isPlaying && tLbl.text.length > 0 && tLbl.font) {
+        if (activeVisual && tLbl.text.length > 0 && tLbl.font) {
             fullW = ceilf((float)[tLbl.text sizeWithFont:tLbl.font].width);
         }
 
-        if (isPlaying && fullW > textW + 2.0f) {
+        if (activeVisual && fullW > textW + 2.0f) {
             // Smooth 0%-CPU GPU marquee inside titleClip so long playing titles never overlap the speaker icon!
             tLbl.lineBreakMode = NSLineBreakByClipping;
             tLbl.frame = CGRectMake(0.0f, 0.0f, fullW + 6.0f, 20.0f);
@@ -6691,33 +6968,33 @@ static char kCM6SavedRightBarBtnKey;
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     if (self.isSearching) return 1;
     if (!self.allEntries || self.allEntries.count == 0) return 0;
-    return 1 + (NSInteger)self.sections.count;
+    return (self.isPickerMode ? 0 : 1) + (NSInteger)self.sections.count;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (self.isSearching) {
         return self.filteredEntries ? (NSInteger)self.filteredEntries.count : 0;
     }
-    if (section == 0) {
+    if (!self.isPickerMode && section == 0) {
         return (self.allEntries && self.allEntries.count > 0) ? 1 : 0;
     }
-    NSUInteger secIdx = (NSUInteger)(section - 1);
+    NSUInteger secIdx = (NSUInteger)(section - (self.isPickerMode ? 0 : 1));
     if (secIdx >= self.sections.count) return 0;
     CM6SongSection *sec = [self.sections objectAtIndex:secIdx];
     return (NSInteger)sec.entries.count;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    if (self.isSearching || section == 0) return 0.0f;
-    NSUInteger secIdx = (NSUInteger)(section - 1);
+    if (self.isSearching || (!self.isPickerMode && section == 0)) return 0.0f;
+    NSUInteger secIdx = (NSUInteger)(section - (self.isPickerMode ? 0 : 1));
     if (secIdx >= self.sections.count) return 0.0f;
     CM6SongSection *sec = [self.sections objectAtIndex:secIdx];
     return (sec.title.length > 0) ? 22.0f : 0.0f;
 }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    if (self.isSearching || section == 0) return nil;
-    NSUInteger secIdx = (NSUInteger)(section - 1);
+    if (self.isSearching || (!self.isPickerMode && section == 0)) return nil;
+    NSUInteger secIdx = (NSUInteger)(section - (self.isPickerMode ? 0 : 1));
     if (secIdx >= self.sections.count) return nil;
     CM6SongSection *sec = [self.sections objectAtIndex:secIdx];
     if (sec.title.length == 0) return nil;
@@ -6738,16 +7015,16 @@ static char kCM6SavedRightBarBtnKey;
         [self.searchBar becomeFirstResponder];
         return NSNotFound;
     }
-    return index;
+    return self.isPickerMode ? (index - 1) : index;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (!self.isSearching && indexPath.section == 0) return 44.0f;
+    if (!self.isSearching && !self.isPickerMode && indexPath.section == 0) return 44.0f;
     return 50.0f;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (!self.isSearching && indexPath.section == 0) {
+    if (!self.isSearching && !self.isPickerMode && indexPath.section == 0) {
         static NSString *const kShuffleReuse = @"CM6ShuffleRowCell";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kShuffleReuse];
         if (!cell) {
@@ -6831,20 +7108,45 @@ static char kCM6SavedRightBarBtnKey;
         spk.tag = 814;
         spk.hidden = YES;
         [cell.contentView addSubview:spk];
+
+        UILabel *pickBadge = [[UILabel alloc] initWithFrame:CGRectZero];
+        pickBadge.tag = 816;
+        pickBadge.backgroundColor = [UIColor clearColor];
+        pickBadge.font = [UIFont boldSystemFontOfSize:17.0f];
+        pickBadge.textAlignment = NSTextAlignmentCenter;
+        pickBadge.hidden = YES;
+        [cell.contentView addSubview:pickBadge];
     }
 
     CM6SongEntry *entry = [self entryForIndexPath:indexPath];
-    BOOL isPlaying = (entry && self.currentPlayingPID.length > 0 && [entry.pidKey isEqualToString:self.currentPlayingPID]);
+    BOOL isPlaying = (!self.isPickerMode && entry && self.currentPlayingPID.length > 0 && [entry.pidKey isEqualToString:self.currentPlayingPID]);
 
     UILabel *tLbl = (UILabel *)[cell.contentView viewWithTag:812];
     UILabel *sLbl = (UILabel *)[cell.contentView viewWithTag:813];
     UIImageView *art = (UIImageView *)[cell.contentView viewWithTag:811];
     UIImageView *spk = (UIImageView *)[cell.contentView viewWithTag:814];
+    UILabel *pickBadge = (UILabel *)[cell.contentView viewWithTag:816];
 
     if (entry) {
         tLbl.text = entry.title;
         sLbl.text = entry.subtitle;
         [self updateActiveStyleOnCell:cell isPlaying:isPlaying];
+        if (self.isPickerMode && pickBadge) {
+            BOOL picked = (self.pickedPIDKeys && entry.pidKey.length > 0 && [self.pickedPIDKeys containsObject:entry.pidKey]);
+            if (picked) {
+                pickBadge.text = @"\u2713";
+                pickBadge.textColor = CM6ThemeActiveBlueColor();
+                tLbl.alpha = 0.55f;
+                sLbl.alpha = 0.55f;
+                art.alpha = 0.65f;
+            } else {
+                pickBadge.text = @"+";
+                pickBadge.textColor = [UIColor colorWithRed:0.50f green:0.54f blue:0.60f alpha:1.0f];
+                tLbl.alpha = 1.0f;
+                sLbl.alpha = 1.0f;
+                art.alpha = 1.0f;
+            }
+        }
 
         NSString *bindKey = entry.pidKey;
         objc_setAssociatedObject(cell, &kCM6CellBindKey, bindKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -6961,7 +7263,7 @@ static char kCM6SavedRightBarBtnKey;
         [self.searchBar resignFirstResponder];
     }
 
-    if (!self.isSearching && indexPath.section == 0) {
+    if (!self.isSearching && !self.isPickerMode && indexPath.section == 0) {
         // Trigger stock "Ngau nhien" (Shuffle) row
         NSIndexPath *shufIP = [self stockShuffleIndexPath];
         if (shufIP) {
@@ -6975,6 +7277,24 @@ static char kCM6SavedRightBarBtnKey;
     NSIndexPath *stockIP = [self stockIndexPathForSongEntry:entry];
     if (stockIP) {
         [self triggerStockRowSelection:stockIP];
+        if (self.isPickerMode && entry.pidKey.length > 0) {
+            if (!self.pickedPIDKeys) self.pickedPIDKeys = [NSMutableSet set];
+            [self.pickedPIDKeys addObject:entry.pidKey];
+            UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+            if (cell) {
+                UILabel *tLbl = (UILabel *)[cell.contentView viewWithTag:812];
+                UILabel *sLbl = (UILabel *)[cell.contentView viewWithTag:813];
+                UIImageView *art = (UIImageView *)[cell.contentView viewWithTag:811];
+                UILabel *pickBadge = (UILabel *)[cell.contentView viewWithTag:816];
+                if (pickBadge) {
+                    pickBadge.text = @"\u2713";
+                    pickBadge.textColor = CM6ThemeActiveBlueColor();
+                }
+                if (tLbl) tLbl.alpha = 0.55f;
+                if (sLbl) sLbl.alpha = 0.55f;
+                if (art) art.alpha = 0.65f;
+            }
+        }
     }
 }
 
@@ -11031,20 +11351,11 @@ static void CM6AttachSongsOverlayForController(UIViewController *vc) {
 
     UITabBarController *mainTBC = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
     UINavigationController *nav = vc.navigationController;
-    if (CM6IsModalOrPickerController(vc, nav, mainTBC)) {
-        return;
-    }
-
     NSString *vcCls = NSStringFromClass([vc class]);
     UITabBarController *tbc = vc.tabBarController;
     if (!tbc) tbc = mainTBC;
     if (!nav && tbc && [tbc.selectedViewController isKindOfClass:[UINavigationController class]]) {
         nav = (UINavigationController *)tbc.selectedViewController;
-    }
-
-    // Only check when vc is top of its nav stack (or standalone)
-    if (nav && nav.topViewController && nav.topViewController != vc && vc.parentViewController != nav.topViewController) {
-        return;
     }
 
     NSString *vcTitle = (vc.navigationItem.title.length > 0) ? vc.navigationItem.title : vc.title;
@@ -11053,6 +11364,62 @@ static void CM6AttachSongsOverlayForController(UIViewController *vc) {
     NSString *tabTitle = (tbc && tbc.tabBar.selectedItem.title.length > 0) ? tbc.tabBar.selectedItem.title : nil;
     BOOL isAtTabRoot = (!nav || nav.viewControllers.count <= 1);
     NSString *activeTitle = vcTitle.length > 0 ? vcTitle : navTitle;
+
+    NSString *navPrompt = vc.navigationItem.prompt;
+    if (navPrompt.length == 0 && nav && nav.navigationBar.topItem.prompt.length > 0) {
+        navPrompt = nav.navigationBar.topItem.prompt;
+    }
+    BOOL isModalOrPicker = CM6IsModalOrPickerController(vc, nav, mainTBC);
+    BOOL hasAddPrompt = (navPrompt.length > 0);
+
+    // ---- BRANCH 0: Modal / In-Tab Add-Songs Picker ("Them bai hat vao “A”." -> "Bai hat") ----
+    if (isModalOrPicker || hasAddPrompt) {
+        if (vcCls && [vcCls rangeOfString:@"MoreConfigure" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return;
+        }
+        BOOL isSongsPicker = !CM6TitleIsAlbumsScreen(vcTitle) &&
+                             !CM6TitleIsAlbumsScreen(navTitle) &&
+                             (CM6TitleMatchesSongsScreen(vcTitle) ||
+                              CM6TitleMatchesSongsScreen(navTitle) ||
+                              (isAtTabRoot && CM6TitleMatchesSongsScreen(tabTitle)));
+        if (!isSongsPicker) {
+            return;
+        }
+        if (nav && nav.topViewController && nav.topViewController != vc && vc.parentViewController != nav.topViewController) {
+            return;
+        }
+        UITableView *pickerTV = CM6FindStockTableViewInView(vc.view);
+        if (!pickerTV || !pickerTV.superview || pickerTV.frame.size.height < 160.0f) return;
+
+        CM6SongsOverlayView *pOv = objc_getAssociatedObject(pickerTV, &kCM6SongsOverlayKey);
+        if (!pOv) {
+            pOv = [[CM6SongsOverlayView alloc] initWithFrame:pickerTV.frame];
+            pOv.stockTableView = pickerTV;
+            [pOv configureForPickerWithPrompt:navPrompt];
+            objc_setAssociatedObject(pickerTV, &kCM6SongsOverlayKey, pOv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [pickerTV.superview addSubview:pOv];
+        } else {
+            pOv.stockTableView = pickerTV;
+            [pOv configureForPickerWithPrompt:navPrompt];
+            if (pOv.superview != pickerTV.superview) {
+                [pickerTV.superview addSubview:pOv];
+            }
+        }
+        if (!CGRectEqualToRect(pOv.frame, pickerTV.frame)) {
+            pOv.frame = pickerTV.frame;
+        }
+        pOv.hidden = NO;
+        if ([pickerTV.superview.subviews lastObject] != pOv) {
+            [pickerTV.superview bringSubviewToFront:pOv];
+        }
+        [pOv reloadSongsIfNeeded:NO];
+        return;
+    }
+
+    // Only check when vc is top of its nav stack (or standalone)
+    if (nav && nav.topViewController && nav.topViewController != vc && vc.parentViewController != nav.topViewController) {
+        return;
+    }
 
     if (CM6TitleIsAlbumsScreen(vcTitle) || CM6TitleIsAlbumsScreen(navTitle)) {
         return;
@@ -11335,6 +11702,12 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
         if (!gCM6MiniPlayerBar && self.tabBarController) {
             CM6AttachMiniPlayerBar(self.tabBarController);
         }
+        // Auto-exit native edit mode right when the Add Songs Picker dismisses back to Playlist Detail!
+        NSNumber *autoFinish = objc_getAssociatedObject(self, &kCM6AutoFinishEditKey);
+        if (autoFinish && [autoFinish boolValue] && self.isEditing && self.presentedViewController == nil) {
+            objc_setAssociatedObject(self, &kCM6AutoFinishEditKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [self setEditing:NO animated:NO];
+        }
         CM6AttachSongsOverlayForController(self);
         CM6MiniPlayerBar *bar = gCM6MiniPlayerBar;
         if (bar) [bar refreshState];
@@ -11460,31 +11833,36 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
 
 - (void)layoutSubviews {
     %orig;
-    // Clean, simple square-classic iOS 6 white/grey/black alert card (no stretched border artifacts!)
+    // Modern-meets-Classic iOS 6 Pearl-Silver Alert Card (zero black text-field bezel, zero button stripes!)
     UIImageView *bgView = nil;
+    NSMutableArray *stockImageViews = [NSMutableArray array];
     NSMutableArray *buttons = [NSMutableArray array];
+
     for (UIView *sub in self.subviews) {
         if (sub.tag == 7401) continue;
         if ([sub isKindOfClass:[UIImageView class]]) {
+            [stockImageViews addObject:sub];
             if (!bgView || (sub.bounds.size.width * sub.bounds.size.height > bgView.bounds.size.width * bgView.bounds.size.height)) {
                 bgView = (UIImageView *)sub;
             }
         } else if ([sub isKindOfClass:[UILabel class]]) {
             UILabel *lbl = (UILabel *)sub;
-            lbl.textColor = CM6ThemeTitleColor();
-            lbl.shadowColor = [UIColor colorWithWhite:1.0f alpha:0.85f];
+            lbl.textColor = [UIColor colorWithRed:0.13f green:0.15f blue:0.18f alpha:1.0f];
+            lbl.shadowColor = [UIColor colorWithWhite:1.0f alpha:0.90f];
             lbl.shadowOffset = CGSizeMake(0.0f, 0.5f);
         } else if ([sub isKindOfClass:[UITextField class]]) {
             UITextField *tf = (UITextField *)sub;
+            tf.background = nil;
+            tf.disabledBackground = nil;
             tf.backgroundColor = [UIColor whiteColor];
             tf.textColor = [UIColor colorWithWhite:0.12f alpha:1.0f];
             tf.borderStyle = UITextBorderStyleNone;
-            tf.layer.cornerRadius = 3.0f;
+            tf.layer.cornerRadius = 7.0f;
             tf.layer.borderWidth = 1.0f;
-            tf.layer.borderColor = [UIColor colorWithRed:0.64f green:0.67f blue:0.71f alpha:1.0f].CGColor;
+            tf.layer.borderColor = [UIColor colorWithRed:0.75f green:0.78f blue:0.83f alpha:1.0f].CGColor;
             tf.clipsToBounds = YES;
             if (!tf.leftView) {
-                UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 8.0f, 20.0f)];
+                UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 10.0f, 20.0f)];
                 tf.leftView = pad;
                 tf.leftViewMode = UITextFieldViewModeAlways;
             }
@@ -11496,7 +11874,6 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
                 [cls rangeOfString:@"Button" options:NSCaseInsensitiveSearch].location != NSNotFound) {
                 [buttons addObject:sub];
             } else if (cls && [cls rangeOfString:@"TextField" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                // Hide dark stock iOS 6 text-field bezel frame and style the inner UITextField cleanly
                 sub.backgroundColor = [UIColor clearColor];
                 sub.layer.borderWidth = 0.0f;
                 for (UIView *inner in sub.subviews) {
@@ -11504,15 +11881,17 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
                         inner.hidden = YES;
                     } else if ([inner isKindOfClass:[UITextField class]]) {
                         UITextField *tf = (UITextField *)inner;
+                        tf.background = nil;
+                        tf.disabledBackground = nil;
                         tf.backgroundColor = [UIColor whiteColor];
                         tf.textColor = [UIColor colorWithWhite:0.12f alpha:1.0f];
                         tf.borderStyle = UITextBorderStyleNone;
-                        tf.layer.cornerRadius = 3.0f;
+                        tf.layer.cornerRadius = 7.0f;
                         tf.layer.borderWidth = 1.0f;
-                        tf.layer.borderColor = [UIColor colorWithRed:0.64f green:0.67f blue:0.71f alpha:1.0f].CGColor;
+                        tf.layer.borderColor = [UIColor colorWithRed:0.75f green:0.78f blue:0.83f alpha:1.0f].CGColor;
                         tf.clipsToBounds = YES;
                         if (!tf.leftView) {
-                            UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 8.0f, 20.0f)];
+                            UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 10.0f, 20.0f)];
                             tf.leftView = pad;
                             tf.leftViewMode = UITextFieldViewModeAlways;
                         }
@@ -11523,21 +11902,25 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
     }
 
     if (bgView && bgView.bounds.size.width > 120.0f && bgView.bounds.size.height > 60.0f) {
-        bgView.hidden = YES;
-        UIView *card = [self viewWithTag:7401];
+        // Hide ALL stock alert image views (both outer dark-blue bubble and black text-field frame!)
+        for (UIImageView *iv in stockImageViews) {
+            iv.hidden = YES;
+        }
+        UIImageView *card = (UIImageView *)[self viewWithTag:7401];
         if (!card) {
-            card = [[UIView alloc] initWithFrame:bgView.frame];
+            card = [[UIImageView alloc] initWithImage:CM6AlertCardBgImage()];
             card.tag = 7401;
-            card.backgroundColor = [UIColor colorWithRed:0.945f green:0.949f blue:0.957f alpha:0.99f];
-            card.layer.cornerRadius = 4.0f;
-            card.layer.borderWidth = 1.0f;
-            card.layer.borderColor = [UIColor colorWithRed:0.50f green:0.53f blue:0.57f alpha:1.0f].CGColor;
             card.userInteractionEnabled = NO;
+            card.layer.shadowColor = [UIColor blackColor].CGColor;
+            card.layer.shadowOpacity = 0.30f;
+            card.layer.shadowRadius = 10.0f;
+            card.layer.shadowOffset = CGSizeMake(0.0f, 4.0f);
             [self insertSubview:card atIndex:0];
         }
-        CGRect cardRect = CGRectInset(bgView.frame, 2.0f, 2.0f);
+        CGRect cardRect = CGRectInset(bgView.frame, 1.0f, 1.0f);
         if (!CGRectEqualToRect(card.frame, cardRect)) {
             card.frame = cardRect;
+            card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:card.bounds cornerRadius:11.0f].CGPath;
         }
     }
 
@@ -11549,16 +11932,18 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
         BOOL isCancel = (bt && ([bt caseInsensitiveCompare:@"H\u1ee7y"] == NSOrderedSame ||
                                 [bt caseInsensitiveCompare:@"Cancel"] == NSOrderedSame));
         BOOL isPrimary = (!isCancel && (buttons.count == 1 || i == buttons.count - 1));
-        [btn setBackgroundImage:CM6AlertBtnBgImage(isPrimary, NO) forState:UIControlStateNormal];
-        [btn setBackgroundImage:CM6AlertBtnBgImage(isPrimary, YES) forState:UIControlStateHighlighted];
+        int btnStyle = isPrimary ? 2 : 0;
+        [btn setBackgroundImage:CM6StyledButtonBgImage(btnStyle, NO) forState:UIControlStateNormal];
+        [btn setBackgroundImage:CM6StyledButtonBgImage(btnStyle, YES) forState:UIControlStateHighlighted];
+        btn.clipsToBounds = YES;
         if (isPrimary) {
             [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
             [btn setTitleColor:[UIColor colorWithWhite:0.90f alpha:1.0f] forState:UIControlStateHighlighted];
-            [btn setTitleShadowColor:[UIColor colorWithWhite:0.0f alpha:0.55f] forState:UIControlStateNormal];
+            [btn setTitleShadowColor:[UIColor colorWithWhite:0.0f alpha:0.45f] forState:UIControlStateNormal];
             btn.titleLabel.shadowOffset = CGSizeMake(0.0f, -0.5f);
         } else {
-            [btn setTitleColor:CM6ThemeTitleColor() forState:UIControlStateNormal];
-            [btn setTitleColor:[UIColor colorWithWhite:0.12f alpha:1.0f] forState:UIControlStateHighlighted];
+            [btn setTitleColor:[UIColor colorWithRed:0.18f green:0.20f blue:0.24f alpha:1.0f] forState:UIControlStateNormal];
+            [btn setTitleColor:[UIColor colorWithWhite:0.10f alpha:1.0f] forState:UIControlStateHighlighted];
             [btn setTitleShadowColor:[UIColor colorWithWhite:1.0f alpha:0.85f] forState:UIControlStateNormal];
             btn.titleLabel.shadowOffset = CGSizeMake(0.0f, 0.5f);
         }
