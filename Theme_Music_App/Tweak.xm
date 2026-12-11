@@ -5792,7 +5792,7 @@ static MPMediaPlaylist *CM6FindPlaylistByPersistentID(NSNumber *pid) {
     return nil;
 }
 
-@interface CM6PlaylistsOverlayView (CM6DeletePlaylistHelper)
+@protocol CM6PlaylistDeletionProtocol <NSObject>
 - (BOOL)deletePlaylistWithPersistentID:(NSNumber *)pid name:(NSString *)name;
 @end
 
@@ -6225,8 +6225,9 @@ static char kCM6SavedRightBarBtnKey;
     if (nav && nav.viewControllers.count >= 2) {
         UIViewController *rootVC = [nav.viewControllers objectAtIndex:0];
         UITableView *plStv = rootVC ? CM6FindStockTableViewInView(rootVC.view) : nil;
-        CM6PlaylistsOverlayView *plOv = plStv ? objc_getAssociatedObject(plStv, &kCM6PlaylistsOverlayKey) : nil;
-        if (plOv && [plOv deletePlaylistWithPersistentID:pid name:plName]) {
+        id plObj = plStv ? objc_getAssociatedObject(plStv, &kCM6PlaylistsOverlayKey) : nil;
+        if (plObj && [plObj conformsToProtocol:@protocol(CM6PlaylistDeletionProtocol)] &&
+            [(id<CM6PlaylistDeletionProtocol>)plObj deletePlaylistWithPersistentID:pid name:plName]) {
             deleted = YES;
         }
     }
@@ -7079,7 +7080,7 @@ static char kCM6SavedRightBarBtnKey;
 
 @end
 
-@interface CM6PlaylistsOverlayView : UIView <UITableViewDataSource, UITableViewDelegate>
+@interface CM6PlaylistsOverlayView : UIView <UITableViewDataSource, UITableViewDelegate, CM6PlaylistDeletionProtocol>
 @property (nonatomic, weak) UITableView *stockTableView;
 @property (nonatomic, strong) UIView *summaryBar;
 @property (nonatomic, strong) CAGradientLayer *summaryGradient;
