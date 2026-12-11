@@ -19,6 +19,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <substrate.h>
 #import <math.h>
 #import <stdlib.h>
@@ -79,7 +80,6 @@
 - (void)changePlaybackIndexBy:(int)delta deltaType:(int)type ignoreElapsedTime:(BOOL)ignore;
 - (void)changePlaybackIndexBy:(int)delta deltaType:(int)type ignoreElapsedTime:(BOOL)ignore allowSkippingUnskippableContent:(BOOL)allow;
 - (NSArray *)actionRows;
-- (SEL)action;
 - (void)performActionForActionRow:(id)row animated:(BOOL)animated;
 - (unsigned int)shuffleType;
 - (void)setShuffleType:(unsigned int)type;
@@ -6765,22 +6765,30 @@ static void CM6EnhanceMediaCell(UITableViewCell *cell) {
             NSArray *rows = [obj actionRows];
             if ([rows isKindOfClass:[NSArray class]] && rows.count > 0) {
                 id r0 = [rows objectAtIndex:0];
-                if (r0 && [r0 respondsToSelector:@selector(action)]) {
-                    SEL act = [r0 action];
-                    if (act) {
-                        UITableView *stv = self.stockTableView;
-                        UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
-                        if (vc && [vc respondsToSelector:act]) {
-                            [[UIApplication sharedApplication] sendAction:act to:vc from:r0 forEvent:nil];
-                            return YES;
-                        }
-                        if ([obj respondsToSelector:act]) {
-                            [[UIApplication sharedApplication] sendAction:act to:obj from:r0 forEvent:nil];
-                            return YES;
-                        }
-                        if (stv && stv.delegate && [stv.delegate respondsToSelector:act]) {
-                            [[UIApplication sharedApplication] sendAction:act to:stv.delegate from:r0 forEvent:nil];
-                            return YES;
+                SEL actionGetter = NSSelectorFromString(@"action");
+                Method actMethod = r0 ? class_getInstanceMethod([r0 class], actionGetter) : NULL;
+                if (actMethod != NULL) {
+                    char rType[16];
+                    rType[0] = '\0';
+                    method_getReturnType(actMethod, rType, sizeof(rType));
+                    if (rType[0] == ':') {
+                        SEL (*getSelFn)(id, SEL) = (SEL (*)(id, SEL))objc_msgSend;
+                        SEL act = getSelFn(r0, actionGetter);
+                        if (act) {
+                            UITableView *stv = self.stockTableView;
+                            UIViewController *vc = stv ? CM6FindViewControllerForView(stv) : nil;
+                            if (vc && [vc respondsToSelector:act]) {
+                                [[UIApplication sharedApplication] sendAction:act to:vc from:r0 forEvent:nil];
+                                return YES;
+                            }
+                            if ([obj respondsToSelector:act]) {
+                                [[UIApplication sharedApplication] sendAction:act to:obj from:r0 forEvent:nil];
+                                return YES;
+                            }
+                            if (stv && stv.delegate && [stv.delegate respondsToSelector:act]) {
+                                [[UIApplication sharedApplication] sendAction:act to:stv.delegate from:r0 forEvent:nil];
+                                return YES;
+                            }
                         }
                     }
                 }
