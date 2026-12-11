@@ -1,18 +1,15 @@
-// ClassicMusic6 v2.4.0 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
+// ClassicMusic6 v2.4.1 - Unified Stock-Faithful iOS 6.1.3 Music.app Enhancements
 // Built on the proven v1.1.0 in-process MPAVController foundation (zero crash, zero IPC deadlock, low RAM)
 // Target: iPhone 4S (armv7, iOS 6.1.3, 320x480pt, 512MB RAM, 60fps) | com.apple.mobileipod | ARC
 // Zero Obj-C literals | Zero Obj-C subscripting | Zero iOS 7+ APIs | Unix LF only
 //
-// v2.4.0 Key Improvements:
-//   1. Spotless Modern-Classic New Playlist Alert: eliminates the 2 black side brackets behind the
-//      text field by stripping all ancestor & sibling bezel wrappers around UITextField, and adds
-//      a subtle, restrained glass sheen + soft shadowPath depth to Cancel / Save buttons.
-//   2. Universal Swipe-to-Delete for ALL Playlists: enables swipe-left quick Delete on every
-//      playlist in "DS bai hat" (including synced playlists like EDM, K-Pop, US-UK via MPMediaLibrary
-//      + ML3Container container removal without deleting any audio files!).
-//   3. 60fps Press-and-Hold Drag Reordering in Playlists: "Sua" -> "Sap xep & Sua thu tu" stays
-//      inside our album-art list with clean unclipped banner, native drag handles AND hold-anywhere
-//      lift-and-drag reordering with dual SQLite + NSUserDefaults persistence and exact track playback.
+// v2.4.1 Key Improvements:
+//   1. Fixed Invisible Text in "DS bai hat Moi" Alert: fixed CM6ViewIsAncestorOf(foundTF, foundTF)
+//      which previously hid UITextField's internal UIFieldEditor & placeholder label, restoring crisp
+//      typing, cursor & placeholder while keeping the 2 black side bezel brackets 100% gone.
+//   2. Smooth Bi-Directional 3D Flip Between Now Playing Front & Back Info Screen: keeps infoOv
+//      visible through viewWillDisappear: and defers unhiding front ov until the native iOS 6 3D flip
+//      completes (viewDidDisappear: / Front viewWillAppear:), making Back -> Front just as smooth!
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -11434,6 +11431,14 @@ static void CM6DynCellSetCfg(__unsafe_unretained id self, SEL _cmd, id cfg) {
     CM6EnhanceMediaCell((UITableViewCell *)self);
 }
 
+    void *ptr = CM6LookupOrigIMP(gCM6OrigSetCfgMap, [self class]);
+    if (ptr) {
+        void (*fn)(__unsafe_unretained id, SEL, id) = (void (*)(__unsafe_unretained id, SEL, id))ptr;
+        fn(self, _cmd, cfg);
+    }
+    CM6EnhanceMediaCell((UITableViewCell *)self);
+}
+
 static void CM6DynCellSetCfgDisp(__unsafe_unretained id self, SEL _cmd, id cfg, BOOL needsDisplay) {
     void *ptr = CM6LookupOrigIMP(gCM6OrigSetCfgDispMap, [self class]);
     if (ptr) {
@@ -12106,13 +12111,27 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
         CM6NowPlayingOverlayView *ov = objc_getAssociatedObject(self, &kCM6NowPlayingOverlayKey);
         if (ov) [ov stopTracking];
     } else if (CM6IsNowPlayingBackController(self)) {
-        CM6NowPlayingInfoOverlayView *infoOv = objc_getAssociatedObject(self, &kCM6NowPlayingInfoOverlayKey);
-        if (infoOv) infoOv.hidden = YES;
+        // Keep infoOv visible during the native iOS 6 3D flip-back animation (do NOT snap-hide or pop ov on top!)
         CM6NowPlayingOverlayView *ov = gCM6ActiveNowPlayingOverlay;
-        if (ov) {
+        if (ov && (!self.view || ![self.view isDescendantOfView:ov.superview])) {
             ov.hidden = NO;
-            [ov startTracking];
+            [ov refreshNowPlaying];
         }
+        __weak UIViewController *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.62 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIViewController *ss = weakSelf;
+            if (!ss || !ss.view || ss.view.window == nil) {
+                if (ss) {
+                    CM6NowPlayingInfoOverlayView *infoOv = objc_getAssociatedObject(ss, &kCM6NowPlayingInfoOverlayKey);
+                    if (infoOv) infoOv.hidden = YES;
+                }
+                CM6NowPlayingOverlayView *frontOv = gCM6ActiveNowPlayingOverlay;
+                if (frontOv && frontOv.window != nil) {
+                    frontOv.hidden = NO;
+                    [frontOv startTracking];
+                }
+            }
+        });
     } else {
         CM6HideMoreOverlayForController(self);
     }
@@ -12168,6 +12187,14 @@ static BOOL CM6IsOwnReuseIdentifier(NSString *rid) {
         }
         CM6MiniPlayerBar *bar = gCM6MiniPlayerBar;
         if (bar) [bar refreshState];
+    } else if (CM6IsNowPlayingBackController(self)) {
+        CM6NowPlayingInfoOverlayView *infoOv = objc_getAssociatedObject(self, &kCM6NowPlayingInfoOverlayKey);
+        if (infoOv) infoOv.hidden = YES;
+        CM6NowPlayingOverlayView *ov = gCM6ActiveNowPlayingOverlay;
+        if (ov) {
+            ov.hidden = NO;
+            [ov startTracking];
+        }
     }
 }
 
@@ -12225,7 +12252,8 @@ static UITextField *CM6FindTextFieldInView(UIView *root, int depth) {
 }
 
 static BOOL CM6ViewIsAncestorOf(UIView *possibleAnc, UIView *target) {
-    UIView *cur = target;
+    if (!possibleAnc || !target || possibleAnc == target) return NO;
+    UIView *cur = target.superview;
     int guard = 0;
     while (cur && guard < 8) {
         if (cur == possibleAnc) return YES;
@@ -12264,6 +12292,8 @@ static BOOL CM6ViewIsAncestorOf(UIView *possibleAnc, UIView *target) {
             if (cls && [cls rangeOfString:@"Alert" options:NSCaseInsensitiveSearch].location != NSNotFound &&
                 [cls rangeOfString:@"Button" options:NSCaseInsensitiveSearch].location != NSNotFound) {
                 [buttons addObject:sub];
+            } else if (sub == foundTF) {
+                // Keep UITextField and its internal UIFieldEditor / placeholder label 100% visible!
             } else if (foundTF && CM6ViewIsAncestorOf(sub, foundTF)) {
                 // Keep text-field ancestor visible, strip its dark border/bg & hide sibling black bezel views!
                 sub.backgroundColor = [UIColor clearColor];
@@ -12301,10 +12331,11 @@ static BOOL CM6ViewIsAncestorOf(UIView *possibleAnc, UIView *target) {
         }
         for (UIView *tfSub in foundTF.subviews) {
             NSString *sc = NSStringFromClass([tfSub class]);
-            if ([tfSub isKindOfClass:[UIImageView class]] ||
-                (sc && ([sc rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                        [sc rangeOfString:@"Border" options:NSCaseInsensitiveSearch].location != NSNotFound))) {
+            if (sc && ([sc rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                       [sc rangeOfString:@"Border" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
                 tfSub.hidden = YES;
+            } else {
+                tfSub.hidden = NO;
             }
         }
         foundTF.background = nil;
