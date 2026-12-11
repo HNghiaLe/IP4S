@@ -11426,6 +11426,434 @@ static void CM6DynCellLayout(__unsafe_unretained id self, SEL _cmd) {
 }
 
 static void CM6DynCellSetCfg(__unsafe_unretained id self, SEL _cmd, id cfg) {
+    void *ptr = CM6LookupOrigIMP(gCM6OrigSetCfgMap, [self class]);
+    if (ptr) {
+        void (*fn)(__unsafe_unretained id, SEL, id) = (void (*)(__unsafe_unretained id, SEL, id))ptr;
+        fn(self, _cmd, cfg);
+    }
+    CM6EnhanceMediaCell((UITableViewCell *)self);
+}
+
+static void CM6DynCellSetCfgDisp(__unsafe_unretained id self, SEL _cmd, id cfg, BOOL needsDisplay) {
+    void *ptr = CM6LookupOrigIMP(gCM6OrigSetCfgDispMap, [self class]);
+    if (ptr) {
+        void (*fn)(__unsafe_unretained id, SEL, id, BOOL) = (void (*)(__unsafe_unretained id, SEL, id, BOOL))ptr;
+        fn(self, _cmd, cfg, needsDisplay);
+    }
+    CM6EnhanceMediaCell((UITableViewCell *)self);
+}
+
+static void CM6EnsureClassHooked(Class cls) {
+    if (!cls || cls == [UITableViewCell class] || cls == [NSObject class]) return;
+    NSString *cName = NSStringFromClass(cls);
+    if (!cName || [cName hasPrefix:@"CM6"] || [cName hasPrefix:@"UI"]) return;
+    if (!gCM6HookedCellClasses) {
+        gCM6HookedCellClasses = [[NSMutableSet alloc] init];
+        gCM6OrigLayoutMap = [[NSMutableDictionary alloc] init];
+        gCM6OrigSetCfgMap = [[NSMutableDictionary alloc] init];
+        gCM6OrigSetCfgDispMap = [[NSMutableDictionary alloc] init];
+    }
+    if ([gCM6HookedCellClasses containsObject:cName]) return;
+    [gCM6HookedCellClasses addObject:cName];
+
+    Class superCls = class_getSuperclass(cls);
+    if (!superCls) return;
+
+    if ([cls instancesRespondToSelector:@selector(layoutSubviews)] &&
+        class_getMethodImplementation(cls, @selector(layoutSubviews)) != class_getMethodImplementation(superCls, @selector(layoutSubviews))) {
+        IMP orig = NULL;
+        MSHookMessageEx(cls, @selector(layoutSubviews), (IMP)CM6DynCellLayout, &orig);
+        if (orig) [gCM6OrigLayoutMap setObject:[NSValue valueWithPointer:(void *)orig] forKey:cName];
+    }
+    if ([cls instancesRespondToSelector:@selector(setConfiguration:)] &&
+        class_getMethodImplementation(cls, @selector(setConfiguration:)) != class_getMethodImplementation(superCls, @selector(setConfiguration:))) {
+        IMP orig = NULL;
+        MSHookMessageEx(cls, @selector(setConfiguration:), (IMP)CM6DynCellSetCfg, &orig);
+        if (orig) [gCM6OrigSetCfgMap setObject:[NSValue valueWithPointer:(void *)orig] forKey:cName];
+    }
+    if ([cls instancesRespondToSelector:@selector(setConfiguration:needsDisplay:)] &&
+        class_getMethodImplementation(cls, @selector(setConfiguration:needsDisplay:)) != class_getMethodImplementation(superCls, @selector(setConfiguration:needsDisplay:))) {
+        IMP orig = NULL;
+        MSHookMessageEx(cls, @selector(setConfiguration:needsDisplay:), (IMP)CM6DynCellSetCfgDisp, &orig);
+        if (orig) [gCM6OrigSetCfgDispMap setObject:[NSValue valueWithPointer:(void *)orig] forKey:cName];
+    }
+}
+
+static void CM6EnsureIPodUIHooksInstalled(void);
+
+static void CM6EnhanceVisibleMediaCellsInView(UIView *root) {
+    if (!root) return;
+    if ([root isKindOfClass:[CM6LyricsView class]] ||
+        [root isKindOfClass:[CM6NowPlayingOverlayView class]] ||
+        [root isKindOfClass:[CM6SongsOverlayView class]] ||
+        [root isKindOfClass:[CM6PlaylistsOverlayView class]] ||
+        [root isKindOfClass:[CM6ArtistsOverlayView class]] ||
+        [root isKindOfClass:[CM6MoreOverlayView class]] ||
+        [root isKindOfClass:[CM6NowPlayingInfoOverlayView class]]) return;
+    if ([root isKindOfClass:[UITableView class]]) {
+        UITableView *tv = (UITableView *)root;
+        if (CM6TableHasOwnOverlay(tv)) return;
+        NSArray *cells = [tv visibleCells];
+        for (UITableViewCell *cell in cells) {
+            if (cell.reuseIdentifier && [cell.reuseIdentifier hasPrefix:@"CM6"]) continue;
+            CM6EnsureClassHooked([cell class]);
+            CM6EnhanceMediaCell(cell);
+        }
+        return;
+    }
+    for (UIView *sub in root.subviews) {
+        CM6EnhanceVisibleMediaCellsInView(sub);
+    }
+}
+
+static BOOL CM6IsNowPlayingFrontController(UIViewController *vc) {
+    if (!vc) return NO;
+    NSString *cls = NSStringFromClass([vc class]);
+    if (!cls) return NO;
+    if ([cls rangeOfString:@"Back" options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
+    return ([cls rangeOfString:@"NowPlayingPortrait" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [cls rangeOfString:@"IUNowPlayingViewController" options:NSCaseInsensitiveSearch].location != NSNotFound);
+}
+
+static BOOL CM6IsNowPlayingBackController(UIViewController *vc) {
+    if (!vc) return NO;
+    NSString *cls = NSStringFromClass([vc class]);
+    if (!cls) return NO;
+    return ([cls rangeOfString:@"NowPlaying" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+            [cls rangeOfString:@"Back" options:NSCaseInsensitiveSearch].location != NSNotFound);
+}
+
+static void CM6AttachNowPlayingOverlay(UIViewController *vc, BOOL startTimer) {
+    if (!CM6IsNowPlayingFrontController(vc) || !vc.view) return;
+
+    if ([vc respondsToSelector:@selector(player)]) {
+        @try {
+            CM6CapturePlayer([vc player]);
+        } @catch (NSException *e) {
+        }
+    }
+    if (!gCM6AVController) {
+        CM6CapturePlayer(CM6SafeObjectIvar(vc, "_player"));
+    }
+
+    CM6NowPlayingOverlayView *ov = objc_getAssociatedObject(vc, &kCM6NowPlayingOverlayKey);
+    if (!ov) {
+        ov = [[CM6NowPlayingOverlayView alloc] initWithFrame:vc.view.bounds];
+        objc_setAssociatedObject(vc, &kCM6NowPlayingOverlayKey, ov, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    if (ov.superview != vc.view) {
+        [vc.view addSubview:ov];
+    } else if ([vc.view.subviews lastObject] != ov) {
+        [vc.view bringSubviewToFront:ov];
+    }
+
+    CGFloat topInset = 0.0f;
+    UINavigationBar *nb = vc.navigationController ? vc.navigationController.navigationBar : nil;
+    if (nb && !nb.hidden && nb.superview && vc.view.window) {
+        CGRect nbRect = [vc.view convertRect:nb.frame fromView:nb.superview];
+        CGFloat nbBottom = CGRectGetMaxY(nbRect);
+        if (nbBottom > 20.0f && nbBottom < 110.0f) {
+            topInset = nbBottom;
+        }
+    }
+    CGRect vb = vc.view.bounds;
+    if (topInset < 20.0f && vb.size.height >= 450.0f) {
+        topInset = 64.0f;
+    }
+
+    CGRect targetFrame = CGRectMake(0.0f, topInset, vb.size.width, MAX(200.0f, vb.size.height - topInset));
+    if (!CGRectEqualToRect(ov.frame, targetFrame)) {
+        ov.frame = targetFrame;
+    }
+
+    ov.hidden = NO;
+    gCM6ActiveNowPlayingOverlay = ov;
+    gCM6ActiveNowPlayingView = ov;
+    if (startTimer) {
+        [ov startTracking];
+    } else {
+        [ov refreshNowPlaying];
+    }
+}
+
+static UITableView *CM6FindStockTableViewInView(UIView *root) {
+    if (!root) return nil;
+    if ([root isKindOfClass:[CM6SongsOverlayView class]] ||
+        [root isKindOfClass:[CM6PlaylistsOverlayView class]] ||
+        [root isKindOfClass:[CM6ArtistsOverlayView class]] ||
+        [root isKindOfClass:[CM6MoreOverlayView class]] ||
+        [root isKindOfClass:[CM6LyricsView class]] ||
+        [root isKindOfClass:[CM6NowPlayingOverlayView class]] ||
+        [root isKindOfClass:[CM6NowPlayingInfoOverlayView class]]) {
+        return nil;
+    }
+    if ([root isKindOfClass:[UITableView class]]) {
+        return (UITableView *)root;
+    }
+    for (UIView *sub in root.subviews) {
+        UITableView *found = CM6FindStockTableViewInView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static void CM6AttachNowPlayingInfoOverlay(UIViewController *vc) {
+    if (!CM6IsNowPlayingBackController(vc) || !vc.view) return;
+
+    CM6NowPlayingInfoOverlayView *infoOv = objc_getAssociatedObject(vc, &kCM6NowPlayingInfoOverlayKey);
+    if (!infoOv) {
+        infoOv = [[CM6NowPlayingInfoOverlayView alloc] initWithFrame:CGRectZero];
+        infoOv.ownerController = vc;
+        objc_setAssociatedObject(vc, &kCM6NowPlayingInfoOverlayKey, infoOv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    infoOv.ownerController = vc;
+
+    UITableView *stv = CM6FindStockTableViewInView(vc.view);
+    if (stv) infoOv.stockTableView = stv;
+
+    CGRect vb = vc.view.bounds;
+    CGFloat topInset = 0.0f;
+    UINavigationBar *nb = vc.navigationController ? vc.navigationController.navigationBar : nil;
+    if (nb && !nb.hidden && nb.superview && vc.view.window) {
+        CGRect nbRect = [vc.view convertRect:nb.frame fromView:nb.superview];
+        CGFloat nbBottom = CGRectGetMaxY(nbRect);
+        if (nbBottom > 20.0f && nbBottom < 110.0f) {
+            topInset = nbBottom;
+        }
+    }
+    if (topInset < 20.0f && vb.size.height >= 450.0f) {
+        topInset = 64.0f;
+    }
+
+    CGFloat bottomReserve = (vb.size.height >= 400.0f) ? 96.0f : 0.0f;
+    CGFloat minDockY = vb.size.height;
+    for (UIView *sub in vc.view.subviews) {
+        if (sub == infoOv || sub.hidden || sub.alpha < 0.05f) continue;
+        CGRect sf = sub.frame;
+        if (sf.size.height >= 36.0f && sf.size.height <= 135.0f &&
+            CGRectGetMaxY(sf) >= vb.size.height - 6.0f &&
+            sf.origin.y >= vb.size.height - 135.0f) {
+            if (sf.origin.y < minDockY) {
+                minDockY = sf.origin.y;
+            }
+        }
+    }
+    if (minDockY < vb.size.height - 40.0f && minDockY > topInset + 140.0f) {
+        bottomReserve = vb.size.height - minDockY;
+    }
+
+    CGRect targetFrame = CGRectMake(0.0f, topInset, vb.size.width, MAX(140.0f, vb.size.height - topInset - bottomReserve));
+    if (infoOv.superview != vc.view) {
+        [vc.view addSubview:infoOv];
+    } else if ([vc.view.subviews lastObject] != infoOv) {
+        [vc.view bringSubviewToFront:infoOv];
+    }
+    if (!CGRectEqualToRect(infoOv.frame, targetFrame)) {
+        infoOv.frame = targetFrame;
+    }
+    infoOv.hidden = NO;
+    [infoOv refreshTrackInfo];
+}
+
+static BOOL CM6TitleMatchesSongsScreen(NSString *t) {
+    if (t.length == 0) return NO;
+    return ([t caseInsensitiveCompare:@"B\u00e0i h\u00e1t"] == NSOrderedSame ||
+            [t caseInsensitiveCompare:@"Songs"] == NSOrderedSame ||
+            [t rangeOfString:@"T\u1ea5t c\u1ea3 B\u00e0i h\u00e1t" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [t rangeOfString:@"All Songs" options:NSCaseInsensitiveSearch].location != NSNotFound);
+}
+
+static BOOL CM6TitleMatchesPlaylistsScreen(NSString *t) {
+    if (t.length == 0) return NO;
+    return ([t caseInsensitiveCompare:@"DS b\u00e0i h\u00e1t"] == NSOrderedSame ||
+            [t caseInsensitiveCompare:@"Playlists"] == NSOrderedSame);
+}
+
+static BOOL CM6TitleMatchesArtistsScreen(NSString *t) {
+    if (t.length == 0) return NO;
+    return ([t caseInsensitiveCompare:@"Ngh\u1ec7 s\u1ef9"] == NSOrderedSame ||
+            [t caseInsensitiveCompare:@"Ngh\u1ec7 s\u0129"] == NSOrderedSame ||
+            [t caseInsensitiveCompare:@"Artists"] == NSOrderedSame);
+}
+
+static BOOL CM6TitleMatchesMoreScreen(NSString *t) {
+    if (t.length == 0) return NO;
+    return ([t caseInsensitiveCompare:@"Th\u00eam"] == NSOrderedSame ||
+            [t caseInsensitiveCompare:@"More"] == NSOrderedSame);
+}
+
+static BOOL CM6TitleIsAlbumsScreen(NSString *t) {
+    if (t.length == 0) return NO;
+    return ([t caseInsensitiveCompare:@"Album"] == NSOrderedSame ||
+            [t caseInsensitiveCompare:@"Albums"] == NSOrderedSame);
+}
+
+static MPMediaPlaylist *CM6FindPlaylistByName(NSString *name) {
+    if (name.length == 0) return nil;
+    @try {
+        MPMediaQuery *pq = [MPMediaQuery playlistsQuery];
+        NSArray *cols = [pq collections];
+        for (MPMediaPlaylist *pl in cols) {
+            if (![pl isKindOfClass:[MPMediaPlaylist class]]) continue;
+            id nObj = [pl valueForProperty:MPMediaPlaylistPropertyName];
+            if ([nObj isKindOfClass:[NSString class]] && [(NSString *)nObj caseInsensitiveCompare:name] == NSOrderedSame) {
+                return pl;
+            }
+        }
+    } @catch (NSException *e) {
+    }
+    return nil;
+}
+
+static BOOL CM6IsModalOrPickerController(UIViewController *vc, UINavigationController *nav, UITabBarController *mainTBC) {
+    if (!vc) return YES;
+    if (vc.presentingViewController != nil) return YES;
+    if (nav && nav.presentingViewController != nil) return YES;
+    if (vc.tabBarController && vc.tabBarController.presentingViewController != nil) return YES;
+    if (mainTBC) {
+        if (mainTBC.presentedViewController != nil) return YES;
+        if (vc.tabBarController && vc.tabBarController != mainTBC) return YES;
+    }
+    NSString *cls = NSStringFromClass([vc class]);
+    if (cls && ([cls rangeOfString:@"Picker" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cls rangeOfString:@"MoreConfigure" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cls rangeOfString:@"Edit" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cls rangeOfString:@"Select" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+        return YES;
+    }
+    return NO;
+}
+
+static void CM6AttachSongsOverlayForController(UIViewController *vc) {
+    if (!vc || !vc.view) return;
+    if ([vc isKindOfClass:[UITabBarController class]] ||
+        [vc isKindOfClass:[UINavigationController class]] ||
+        CM6IsNowPlayingFrontController(vc) ||
+        CM6IsNowPlayingBackController(vc)) {
+        return;
+    }
+
+    UITabBarController *mainTBC = gCM6MiniPlayerBar ? gCM6MiniPlayerBar.ownerTabBarController : nil;
+    UINavigationController *nav = vc.navigationController;
+    NSString *vcCls = NSStringFromClass([vc class]);
+    UITabBarController *tbc = vc.tabBarController;
+    if (!tbc) tbc = mainTBC;
+    if (!nav && tbc && [tbc.selectedViewController isKindOfClass:[UINavigationController class]]) {
+        nav = (UINavigationController *)tbc.selectedViewController;
+    }
+
+    NSString *vcTitle = (vc.navigationItem.title.length > 0) ? vc.navigationItem.title : vc.title;
+    NSString *navTitle = (nav && nav.navigationBar.topItem.title.length > 0) ? nav.navigationBar.topItem.title : nil;
+    NSString *backTitle = (nav && nav.navigationBar.backItem.title.length > 0) ? nav.navigationBar.backItem.title : nil;
+    NSString *tabTitle = (tbc && tbc.tabBar.selectedItem.title.length > 0) ? tbc.tabBar.selectedItem.title : nil;
+    BOOL isAtTabRoot = (!nav || nav.viewControllers.count <= 1);
+    NSString *activeTitle = vcTitle.length > 0 ? vcTitle : navTitle;
+
+    NSString *navPrompt = vc.navigationItem.prompt;
+    if (navPrompt.length == 0 && nav && nav.navigationBar.topItem.prompt.length > 0) {
+        navPrompt = nav.navigationBar.topItem.prompt;
+    }
+    BOOL isModalOrPicker = CM6IsModalOrPickerController(vc, nav, mainTBC);
+    BOOL hasAddPrompt = (navPrompt.length > 0);
+
+    // ---- BRANCH 0: Modal / In-Tab Add-Songs Picker ("Them bai hat vao “A”." -> "Bai hat") ----
+    if (isModalOrPicker || hasAddPrompt) {
+        if (vcCls && [vcCls rangeOfString:@"MoreConfigure" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return;
+        }
+        BOOL isSongsPicker = !CM6TitleIsAlbumsScreen(vcTitle) &&
+                             !CM6TitleIsAlbumsScreen(navTitle) &&
+                             (CM6TitleMatchesSongsScreen(vcTitle) ||
+                              CM6TitleMatchesSongsScreen(navTitle) ||
+                              (isAtTabRoot && CM6TitleMatchesSongsScreen(tabTitle)));
+        if (!isSongsPicker) {
+            return;
+        }
+        if (nav && nav.topViewController && nav.topViewController != vc && vc.parentViewController != nav.topViewController) {
+            return;
+        }
+        UITableView *pickerTV = CM6FindStockTableViewInView(vc.view);
+        if (!pickerTV || !pickerTV.superview || pickerTV.frame.size.height < 160.0f) return;
+
+        CM6SongsOverlayView *pOv = objc_getAssociatedObject(pickerTV, &kCM6SongsOverlayKey);
+        if (!pOv) {
+            pOv = [[CM6SongsOverlayView alloc] initWithFrame:pickerTV.frame];
+            pOv.stockTableView = pickerTV;
+            [pOv configureForPickerWithPrompt:navPrompt];
+            objc_setAssociatedObject(pickerTV, &kCM6SongsOverlayKey, pOv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [pickerTV.superview addSubview:pOv];
+        } else {
+            pOv.stockTableView = pickerTV;
+            [pOv configureForPickerWithPrompt:navPrompt];
+            if (pOv.superview != pickerTV.superview) {
+                [pickerTV.superview addSubview:pOv];
+            }
+        }
+        if (!CGRectEqualToRect(pOv.frame, pickerTV.frame)) {
+            pOv.frame = pickerTV.frame;
+        }
+        pOv.hidden = NO;
+        if ([pickerTV.superview.subviews lastObject] != pOv) {
+            [pickerTV.superview bringSubviewToFront:pOv];
+        }
+        [pOv reloadSongsIfNeeded:NO];
+        return;
+    }
+
+    // Only check when vc is top of its nav stack (or standalone)
+    if (nav && nav.topViewController && nav.topViewController != vc && vc.parentViewController != nav.topViewController) {
+        return;
+    }
+
+    if (CM6TitleIsAlbumsScreen(vcTitle) || CM6TitleIsAlbumsScreen(navTitle)) {
+        return;
+    }
+
+    UITableView *stockTV = CM6FindStockTableViewInView(vc.view);
+    if (!stockTV || !stockTV.superview) return;
+    if (stockTV.frame.size.height < 180.0f) return;
+    if (vc.isEditing || stockTV.isEditing) {
+        CM6SongsOverlayView *curSg = objc_getAssociatedObject(stockTV, &kCM6SongsOverlayKey);
+        if (curSg && !curSg.suppressHideForInlineDelete) curSg.hidden = YES;
+        CM6PlaylistsOverlayView *curPl = objc_getAssociatedObject(stockTV, &kCM6PlaylistsOverlayKey);
+        if (curPl) curPl.hidden = YES;
+        return;
+    }
+
+    // ---- BRANCH 1: Playlists Root Tab ("DS bai hat" / "Playlists") ----
+    BOOL isPlaylistsRoot = isAtTabRoot &&
+                           (CM6TitleMatchesPlaylistsScreen(vcTitle) ||
+                            CM6TitleMatchesPlaylistsScreen(navTitle) ||
+                            CM6TitleMatchesPlaylistsScreen(tabTitle));
+    if (isPlaylistsRoot) {
+        CM6PlaylistsOverlayView *plOv = objc_getAssociatedObject(stockTV, &kCM6PlaylistsOverlayKey);
+        if (!plOv) {
+            plOv = [[CM6PlaylistsOverlayView alloc] initWithFrame:stockTV.frame];
+            plOv.stockTableView = stockTV;
+            objc_setAssociatedObject(stockTV, &kCM6PlaylistsOverlayKey, plOv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [stockTV.superview addSubview:plOv];
+        } else {
+            plOv.stockTableView = stockTV;
+            if (plOv.superview != stockTV.superview) {
+                [stockTV.superview addSubview:plOv];
+            }
+        }
+        if (!CGRectEqualToRect(plOv.frame, stockTV.frame)) {
+            plOv.frame = stockTV.frame;
+        }
+        plOv.hidden = NO;
+        if ([stockTV.superview.subviews lastObject] != plOv) {
+            [stockTV.superview bringSubviewToFront:plOv];
+        }
+        NSInteger livePlRows = [plOv stockVisiblePlaylistRowCount];
+        BOOL plCountChanged = (livePlRows >= 0 && plOv.playlists && livePlRows != (NSInteger)plOv.playlists.count);
+        [plOv reloadPlaylistsIfNeeded:plCountChanged];
+        return;
+    }
+
+    // ---- BRANCH 2: Artists Root Tab ("Nghe sy" / "Nghe si" / "Artists") ----
+    BOOL isArtistsRoot = isAtTabRoot &&
                          (CM6TitleMatchesArtistsScreen(vcTitle) ||
                           CM6TitleMatchesArtistsScreen(navTitle) ||
                           CM6TitleMatchesArtistsScreen(tabTitle));
